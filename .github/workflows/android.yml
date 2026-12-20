@@ -1,4 +1,3 @@
-# Triggered build workflow for Swara Final APK
 name: Build Swara Final APK
 
 on:
@@ -25,6 +24,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Create debug signing key
         run: |
