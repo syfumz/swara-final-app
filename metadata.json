@@ -1,0 +1,6 @@
+{
+  "name": "Swara",
+  "description": "Swara - Minimalist Dark Liquid Glass Android music player powered by Media3 ExoPlayer and NewPipeExtractor",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
