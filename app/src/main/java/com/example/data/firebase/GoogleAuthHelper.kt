@@ -11,7 +11,6 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -35,6 +34,23 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
 }
 
 /**
+ * Resolves Firebase's generated default_web_client_id string resource dynamically at runtime.
+ * Avoids a compile-time R.string reference error when CI builds run with missing google-services.json.
+ */
+@Suppress("DiscouragedApi")
+private fun resolveDefaultWebClientId(context: Context): String? {
+    val resId = context.resources.getIdentifier(
+        "default_web_client_id",
+        "string",
+        context.packageName,
+    )
+    if (resId == 0) return null
+    return runCatching { context.getString(resId) }
+        .getOrNull()
+        ?.takeIf { it.isNotBlank() }
+}
+
+/**
  * Silently attempts returning-user Google Sign-In on launch using GetGoogleIdOption.
  * Exactly one option is passed per GetCredentialRequest (API 36 compatibility).
  */
@@ -43,10 +59,7 @@ suspend fun attemptAutoSignIn(
     onSignedIn: (FirebaseUser) -> Unit,
 ) {
     val activity = context.findActivity() ?: return
-    val serverClientId = runCatching { context.getString(R.string.default_web_client_id) }
-        .getOrNull()
-        ?.takeIf { it.isNotBlank() }
-        ?: return
+    val serverClientId = resolveDefaultWebClientId(context) ?: return
 
     val credentialManager = CredentialManager.create(activity)
     val googleIdOption = GetGoogleIdOption.Builder()
@@ -97,12 +110,10 @@ suspend fun onGoogleSignInClicked(
         return
     }
 
-    val serverClientId = runCatching { context.getString(R.string.default_web_client_id) }
-        .getOrNull()
-        ?.takeIf { it.isNotBlank() }
+    val serverClientId = resolveDefaultWebClientId(context)
 
     if (serverClientId == null) {
-        onError("Google Sign-In configuration is missing.")
+        onError("Google Sign-In configuration (google-services.json) is missing in this build.")
         return
     }
 
