@@ -473,8 +473,8 @@ fun SearchScreen(
                 }
                 Spacer(modifier = Modifier.height(28.dp))
                 EmptyOrErrorCard(
-                    title = "Stream high-quality Opus audio",
-                    subtitle = "Type any song, artist, or YouTube track above. Sign in anytime in Profile to sync your library.",
+                    title = "Full-length music across providers",
+                    subtitle = "Search YouTube, Audius & Internet Archive in one unified list. No 30-second previews, no login required.",
                     icon = Icons.Rounded.Headphones,
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )

@@ -33,6 +33,9 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -97,12 +100,14 @@ fun NowPlayingScreen(
     isExtractingStream: Boolean,
     currentPositionMs: Long,
     durationMs: Long,
+    volume: Float,
     isLiked: Boolean,
     lyricsState: LyricsUiState,
     isLyricsSheetOpen: Boolean,
     onClose: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
+    onVolumeChange: (Float) -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     onToggleLike: () -> Unit,
@@ -114,6 +119,10 @@ fun NowPlayingScreen(
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableFloatStateOf(0f) }
+    var lastNonZeroVolume by remember { mutableFloatStateOf(1f) }
+    if (volume > 0.01f) {
+        lastNonZeroVolume = volume
+    }
 
     val safeDuration = durationMs.coerceAtLeast(1L)
     val effectivePositionMs = if (isScrubbing) scrubPosition.toLong() else currentPositionMs
@@ -443,7 +452,65 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.75f))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Volume Control Row (Mute toggle + Liquid Glass white slider)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val volumeIcon = when {
+                    volume <= 0.01f -> Icons.AutoMirrored.Rounded.VolumeOff
+                    volume < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown
+                    else -> Icons.AutoMirrored.Rounded.VolumeUp
+                }
+                IconButton(
+                    onClick = {
+                        if (volume <= 0.01f) {
+                            onVolumeChange(lastNonZeroVolume.coerceIn(0.1f, 1f))
+                        } else {
+                            onVolumeChange(0f)
+                        }
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("volume_mute_button"),
+                ) {
+                    Icon(
+                        imageVector = volumeIcon,
+                        contentDescription = if (volume <= 0.01f) "Unmute volume" else "Mute volume",
+                        tint = SwaraTextPrimary.copy(alpha = 0.8f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Slider(
+                    value = volume.coerceIn(0f, 1f),
+                    onValueChange = onVolumeChange,
+                    valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color.White.copy(alpha = 0.9f),
+                        inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("volume_slider"),
+                )
+
+                Text(
+                    text = "${(volume.coerceIn(0f, 1f) * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = SwaraMonoFont),
+                    color = SwaraTextPrimary.copy(alpha = 0.72f),
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(36.dp),
+                )
+            }
+
+            Spacer(modifier = Modifier.weight(0.6f))
 
             // Real-Time Synced Lyrics Liquid Glass Capsule at the bottom
             LiquidGlassPanel(

@@ -38,11 +38,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -90,10 +93,25 @@ fun StreamInfoBottomSheet(
     onDismiss: () -> Unit,
     onRequestForceChange: () -> Unit,
     onSelectAlternativeSource: (SwaraTrack) -> Unit,
+    onRetryStream: () -> Unit = {},
+    customProxyUrl: String = "",
+    customProxyError: String? = null,
+    onSaveCustomProxyUrl: (String) -> Unit = {},
+    onClearCustomProxyUrl: () -> Unit = {},
+    onClearCustomProxyError: () -> Unit = {},
+    openAlternativesSignal: Int = 0,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showAudioFileInfo by rememberSaveable { mutableStateOf(false) }
-    var showAlternatives by rememberSaveable { mutableStateOf(false) }
+    var showAlternatives by rememberSaveable { mutableStateOf(openAlternativesSignal > 0) }
+    var showCustomServer by rememberSaveable { mutableStateOf(customProxyUrl.isNotBlank() || customProxyError != null) }
+    var customServerDraft by rememberSaveable(customProxyUrl) { mutableStateOf(customProxyUrl) }
+
+    LaunchedEffect(openAlternativesSignal) {
+        if (openAlternativesSignal > 0) {
+            showAlternatives = true
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -228,7 +246,11 @@ fun StreamInfoBottomSheet(
                     }
 
                     Text(
-                        text = engineMode.displayName,
+                        text = if (engineMode == PlaybackEngineMode.PIPED_INVIDIOUS) {
+                            "${engineMode.displayName} • Auto-rotating active public instances (no login needed)"
+                        } else {
+                            engineMode.displayName
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = SwaraTextMuted,
                     )
@@ -249,12 +271,122 @@ fun StreamInfoBottomSheet(
                         }
                     }
 
-                    if (isWebPlayerActive) {
-                        GlassPillButton(
-                            text = "Show Web Player",
-                            onClick = onOpenWebPlayer,
-                            modifier = Modifier.testTag("open_web_player_button"),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isWebPlayerActive) {
+                            GlassPillButton(
+                                text = "Show Web Player",
+                                onClick = onOpenWebPlayer,
+                                modifier = Modifier.testTag("open_web_player_button"),
+                            )
+                        }
+                        if (
+                            isWebPlayerActive ||
+                            streamMetadata?.isFallback == true ||
+                            engineMode == PlaybackEngineMode.PIPED_INVIDIOUS
+                        ) {
+                            GlassPillButton(
+                                text = "Retry",
+                                onClick = onRetryStream,
+                                modifier = Modifier.testTag("retry_stream_rotation_button"),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = SwaraGlassBorder)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .minimumInteractiveComponentSize()
+                            .clickable { showCustomServer = !showCustomServer }
+                            .padding(vertical = 4.dp)
+                            .testTag("toggle_custom_server_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Custom Piped / Invidious server",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                color = SwaraTextPrimary,
+                            )
+                            Text(
+                                text = if (customProxyUrl.isNotBlank()) {
+                                    customProxyUrl.removePrefix("https://")
+                                } else {
+                                    "Optional • Using public auto-rotation"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SwaraTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showCustomServer) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = "Toggle custom server settings",
+                            tint = SwaraTextSecondary,
                         )
+                    }
+
+                    AnimatedVisibility(visible = showCustomServer) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = customServerDraft,
+                                onValueChange = {
+                                    customServerDraft = it
+                                    if (customProxyError != null) onClearCustomProxyError()
+                                },
+                                label = { Text("HTTPS server URL") },
+                                placeholder = { Text("https://piped.example.com") },
+                                singleLine = true,
+                                isError = customProxyError != null,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color.White,
+                                    unfocusedBorderColor = SwaraGlassBorderBright,
+                                    focusedTextColor = SwaraTextPrimary,
+                                    unfocusedTextColor = SwaraTextPrimary,
+                                    cursorColor = Color.White,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("custom_server_url_input"),
+                            )
+                            if (customProxyError != null) {
+                                Text(
+                                    text = customProxyError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                GlassPillButton(
+                                    text = "Save",
+                                    onClick = { onSaveCustomProxyUrl(customServerDraft) },
+                                    modifier = Modifier.testTag("save_custom_server_button"),
+                                )
+                                if (customProxyUrl.isNotBlank() || customServerDraft.isNotBlank()) {
+                                    GlassPillButton(
+                                        text = "Reset",
+                                        onClick = {
+                                            customServerDraft = ""
+                                            onClearCustomProxyUrl()
+                                        },
+                                        modifier = Modifier.testTag("reset_custom_server_button"),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -300,12 +432,14 @@ fun StreamInfoBottomSheet(
                             }
                             Column {
                                 Text(
-                                    text = "YouTube Music",
+                                    text = streamMetadata?.extractionSource?.substringBefore(" •")
+                                        ?: track.provider.displayName,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = SwaraTextPrimary,
                                 )
                                 Text(
-                                    text = streamMetadata?.extractionSource ?: "InnerTube API • Direct Audio",
+                                    text = streamMetadata?.extractionSource
+                                        ?: if (isWebPlayerActive) "YouTube Web Player" else "${track.sourceBadgeLabel} • Resolving...",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = SwaraTextSecondary,
                                 )
@@ -378,7 +512,7 @@ fun StreamInfoBottomSheet(
                         ) {
                             HorizontalDivider(color = SwaraGlassBorder)
                             Text(
-                                text = "Alternative YouTube Sources",
+                                text = "Alternative Full-Length Sources",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = SwaraTextPrimary,
                             )
@@ -455,7 +589,15 @@ fun StreamInfoBottomSheet(
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
                                                     Text(
-                                                        text = "${alt.artist} • ${formatDurationSeconds(alt.durationSeconds)}",
+                                                        text = buildString {
+                                                            append(alt.artist)
+                                                            if (alt.durationSeconds > 0L) {
+                                                                append(" • ")
+                                                                append(formatDurationSeconds(alt.durationSeconds))
+                                                            }
+                                                            append(" • ")
+                                                            append(alt.sourceBadgeLabel)
+                                                        },
                                                         style = MaterialTheme.typography.labelMedium,
                                                         color = SwaraTextSecondary,
                                                         maxLines = 1,
@@ -540,12 +682,14 @@ fun StreamInfoBottomSheet(
                         ) {
                             InfoKeyValueRow(
                                 label = "Engine",
-                                value = streamMetadata?.extractionSource ?: "InnerTube API",
+                                value = streamMetadata?.extractionSource
+                                    ?: if (isWebPlayerActive) "YouTube Web Player" else engineMode.shortLabel,
                                 mono = true,
                             )
                             InfoKeyValueRow(
                                 label = "Player",
-                                value = streamMetadata?.playerKind?.label ?: "ExoPlayer",
+                                value = streamMetadata?.playerKind?.label
+                                    ?: if (isWebPlayerActive) "Web Player" else "ExoPlayer",
                                 mono = true,
                             )
                             InfoKeyValueRow(

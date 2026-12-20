@@ -20,6 +20,7 @@ import com.example.model.PlaybackEngineMode
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
 import com.example.model.SyncedLyricsResult
+import com.example.model.TrackProvider
 import com.example.service.StreamPlaybackHeaders
 import com.example.service.SwaraPlaybackService
 import com.example.ui.components.EmbeddedYouTubeController
@@ -67,6 +68,7 @@ data class PlayerUiState(
     val isExtractingStream: Boolean = false,
     val currentPositionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val volume: Float = 1f,
     val queue: List<SwaraTrack> = emptyList(),
     val currentIndex: Int = -1,
     val searchQuery: String = "",
@@ -84,6 +86,10 @@ data class PlayerUiState(
     val isLoadingAlternatives: Boolean = false,
     val alternativesError: String? = null,
     val engineMode: PlaybackEngineMode = PlaybackEngineMode.AUTO,
+    val customProxyUrl: String = "",
+    val customProxyError: String? = null,
+    val autoSkipUnavailable: Boolean = true,
+    val openAlternativesSignal: Int = 0,
     val isYouTubeSignedIn: Boolean = false,
     val isSignInDialogOpen: Boolean = false,
     val isWebPlayerSheetOpen: Boolean = false,
@@ -121,6 +127,8 @@ class PlayerViewModel(
     private val _uiState = MutableStateFlow(
         PlayerUiState(
             engineMode = sessionManager.engineMode.value,
+            customProxyUrl = sessionManager.customProxyUrl.value,
+            autoSkipUnavailable = sessionManager.autoSkipUnavailable.value,
             isYouTubeSignedIn = sessionManager.isSignedIn.value,
             signedInUserId = auth?.currentUser?.uid,
             userDisplayName = resolveDisplayName(auth?.currentUser),
@@ -216,10 +224,14 @@ class PlayerViewModel(
     private var lastHandledUid: String? = null
     private var lastLocalEngineChangeMs: Long = 0L
     private var attemptedDirectEngines = mutableSetOf<PlaybackEngineMode>()
+    private var consecutiveAutoSkips: Int = 0
 
     private val embeddedListener = object : EmbeddedYouTubeListener {
         override fun onStateChanged(isPlaying: Boolean, isBuffering: Boolean) {
             if (_uiState.value.activePlayerKind != ActivePlayerKind.WEB_EMBED) return
+            if (isPlaying) {
+                consecutiveAutoSkips = 0
+            }
             _uiState.update {
                 it.copy(
                     isPlaying = isPlaying,
@@ -280,6 +292,9 @@ class PlayerViewModel(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (_uiState.value.activePlayerKind != ActivePlayerKind.EXOPLAYER) return
+            if (isPlaying) {
+                consecutiveAutoSkips = 0
+            }
             _uiState.update {
                 it.copy(
                     isPlaying = isPlaying,
@@ -295,6 +310,7 @@ class PlayerViewModel(
                     _uiState.update { it.copy(isBuffering = true) }
                 }
                 Player.STATE_READY -> {
+                    consecutiveAutoSkips = 0
                     val controllerDuration = mediaController?.duration?.takeIf { it > 0 } ?: 0L
                     _uiState.update { state ->
                         val fallbackDuration = (state.currentTrack?.durationSeconds ?: 0L) * 1000L
@@ -326,6 +342,10 @@ class PlayerViewModel(
                 attemptedDirectEngines.add(failedEngine)
                 showTransientBanner("Switching to fallback player...")
                 retryExtractionWithAutoFallback(currentTrack)
+                return
+            }
+
+            if (tryAutoSkipUnavailable(summarizePlaybackError(error))) {
                 return
             }
 
@@ -494,6 +514,16 @@ class PlayerViewModel(
                 _uiState.update { it.copy(isYouTubeSignedIn = signedIn) }
             }
         }
+        viewModelScope.launch {
+            sessionManager.customProxyUrl.collect { url ->
+                _uiState.update { it.copy(customProxyUrl = url) }
+            }
+        }
+        viewModelScope.launch {
+            sessionManager.autoSkipUnavailable.collect { enabled ->
+                _uiState.update { it.copy(autoSkipUnavailable = enabled) }
+            }
+        }
     }
 
     private fun connectToMediaService() {
@@ -504,6 +534,7 @@ class PlayerViewModel(
             {
                 runCatching { future.get() }.onSuccess { controller ->
                     mediaController = controller
+                    controller.volume = _uiState.value.volume.coerceIn(0f, 1f)
                     controller.addListener(playerListener)
                     if (_uiState.value.activePlayerKind == ActivePlayerKind.EXOPLAYER) {
                         _uiState.update {
@@ -558,6 +589,7 @@ class PlayerViewModel(
 
     private fun resolveEngineFromSource(extractionSource: String): PlaybackEngineMode? {
         return when {
+            extractionSource.contains("InnerTubeX", ignoreCase = true) -> PlaybackEngineMode.INNERTUBEX
             extractionSource.contains("InnerTube", ignoreCase = true) -> PlaybackEngineMode.INNERTUBE
             extractionSource.contains("NewPipe", ignoreCase = true) -> PlaybackEngineMode.NEWPIPE
             extractionSource.contains("Piped", ignoreCase = true) ||
@@ -581,7 +613,7 @@ class PlayerViewModel(
         if (_uiState.value.isDiscoverLoading) return
         viewModelScope.launch {
             _uiState.update { it.copy(isDiscoverLoading = true, discoverError = null) }
-            youtubeRepository.searchTracks("indie pop official audio")
+            youtubeRepository.searchAllProviders("indie pop")
                 .onSuccess { tracks ->
                     _uiState.update {
                         it.copy(
@@ -629,7 +661,7 @@ class PlayerViewModel(
 
     private suspend fun executeSearch(query: String) {
         _uiState.update { it.copy(isSearching = true, searchError = null) }
-        youtubeRepository.searchTracks(query)
+        youtubeRepository.searchAllProviders(query)
             .onSuccess { results ->
                 _uiState.update {
                     it.copy(
@@ -655,6 +687,25 @@ class PlayerViewModel(
         openFullScreen: Boolean = false,
         overrideMode: PlaybackEngineMode? = null,
     ) {
+        playTrackInternal(
+            track = track,
+            queueContext = queueContext,
+            openFullScreen = openFullScreen,
+            overrideMode = overrideMode,
+            isAutoSkip = false,
+        )
+    }
+
+    private fun playTrackInternal(
+        track: SwaraTrack,
+        queueContext: List<SwaraTrack>? = null,
+        openFullScreen: Boolean = false,
+        overrideMode: PlaybackEngineMode? = null,
+        isAutoSkip: Boolean = false,
+    ) {
+        if (!isAutoSkip) {
+            consecutiveAutoSkips = 0
+        }
         val activeQueue = when {
             !queueContext.isNullOrEmpty() -> queueContext
             _uiState.value.queue.any { it.videoUrl == track.videoUrl } -> _uiState.value.queue
@@ -715,11 +766,51 @@ class PlayerViewModel(
     ) {
         playJob?.cancel()
         playJob = viewModelScope.launch {
-            youtubeRepository.extractBestAudioStream(
-                videoUrl = track.videoUrl,
+            val result = youtubeRepository.extractStreamForTrack(
+                track = track,
                 mode = mode,
                 skipEngines = skipEngines,
             )
+
+            val isBotCheckWebFallback = result.getOrNull()?.playerKind == ActivePlayerKind.WEB_EMBED &&
+                result.getOrNull()?.isFallback == true &&
+                !_uiState.value.isYouTubeSignedIn
+
+            val shouldTryCrossProvider = track.provider == TrackProvider.YOUTUBE &&
+                mode == PlaybackEngineMode.AUTO &&
+                (result.isFailure || isBotCheckWebFallback)
+
+            if (shouldTryCrossProvider) {
+                val crossFallback = youtubeRepository.findAndResolveCrossProviderFallback(track)
+                if (crossFallback.isSuccess) {
+                    val (matchedTrack, fallbackMeta) = crossFallback.getOrThrow()
+                    val resolvedDurationMs = if (matchedTrack.durationSeconds > 0L) {
+                        matchedTrack.durationSeconds * 1000L
+                    } else {
+                        _uiState.value.durationMs
+                    }
+                    _uiState.update {
+                        it.copy(
+                            streamMetadata = fallbackMeta,
+                            durationMs = resolvedDurationMs,
+                            isExtractingStream = false,
+                        )
+                    }
+                    startStreamPlayback(track, fallbackMeta)
+                    return@launch
+                }
+
+                // No strict title+artist+duration match on Audius/Archive and direct YouTube hit bot check:
+                // auto-skip to the next track instead of playing the wrong song or getting stuck on bot check.
+                if (isBotCheckWebFallback && tryAutoSkipUnavailable(
+                        "Tidak ditemukan versi yang cocok di Audius atau Archive."
+                    )
+                ) {
+                    return@launch
+                }
+            }
+
+            result
                 .onSuccess { metadata ->
                     _uiState.update {
                         it.copy(
@@ -730,16 +821,54 @@ class PlayerViewModel(
                     startStreamPlayback(track, metadata)
                 }
                 .onFailure { err ->
+                    val errMsg = err.localizedMessage ?: "Failed to extract audio stream."
+                    if (tryAutoSkipUnavailable(errMsg)) {
+                        return@launch
+                    }
                     _uiState.update {
                         it.copy(
                             isExtractingStream = false,
                             isBuffering = false,
                             isPlaying = false,
-                            playbackError = err.localizedMessage ?: "Failed to extract audio stream.",
+                            playbackError = errMsg,
                         )
                     }
                 }
         }
+    }
+
+    private fun tryAutoSkipUnavailable(reason: String): Boolean {
+        val state = _uiState.value
+        val queue = state.queue
+        if (!state.autoSkipUnavailable || queue.size <= 1) return false
+
+        val maxSkips = minOf(queue.size - 1, MAX_CONSECUTIVE_AUTO_SKIPS)
+        if (consecutiveAutoSkips >= maxSkips) {
+            consecutiveAutoSkips = 0
+            _uiState.update {
+                it.copy(
+                    isExtractingStream = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    playbackError = "Tidak ada lagu yang dapat diputar dari sumber full-length ($reason).",
+                )
+            }
+            return true
+        }
+
+        consecutiveAutoSkips += 1
+        val nextIndex = if (state.currentIndex + 1 < queue.size) state.currentIndex + 1 else 0
+        val nextTrack = queue[nextIndex]
+        _uiState.update {
+            it.copy(
+                isExtractingStream = true,
+                isBuffering = true,
+                playbackError = null,
+            )
+        }
+        showTransientBanner("Lagu tidak tersedia • Lanjut ke lagu berikutnya…")
+        playTrackInternal(nextTrack, queue, isAutoSkip = true)
+        return true
     }
 
     private fun startStreamPlayback(track: SwaraTrack, metadata: StreamMetadata) {
@@ -832,6 +961,9 @@ class PlayerViewModel(
         if (mode != PlaybackEngineMode.WEB_EMBED) {
             sessionManager.clearDirectExtractionBlock()
         }
+        if (mode == PlaybackEngineMode.PIPED_INVIDIOUS || mode == PlaybackEngineMode.AUTO) {
+            youtubeRepository.resetProxyRotation()
+        }
         _uiState.update { it.copy(engineMode = mode, playbackError = null) }
         val uid = _currentUserId.value
         val repo = cloudRepository
@@ -875,8 +1007,77 @@ class PlayerViewModel(
         playTrack(currentTrack, _uiState.value.queue, overrideMode = PlaybackEngineMode.WEB_EMBED)
     }
 
+    fun retryCurrentTrack() {
+        val state = _uiState.value
+        val currentTrack = state.currentTrack ?: return
+        sessionManager.clearDirectExtractionBlock()
+        youtubeRepository.resetProxyRotation()
+        _uiState.update { it.copy(playbackError = null) }
+        showTransientBanner("Refreshing active proxy instances...")
+        playTrack(currentTrack, state.queue, overrideMode = state.engineMode)
+    }
+
+    fun saveCustomProxyUrl(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            clearCustomProxyUrl()
+            return
+        }
+        val saved = sessionManager.setCustomProxyUrl(trimmed)
+        if (!saved) {
+            _uiState.update {
+                it.copy(customProxyError = "Enter a valid HTTPS server URL (e.g. https://piped.example.com).")
+            }
+            return
+        }
+        youtubeRepository.resetProxyRotation()
+        sessionManager.clearDirectExtractionBlock()
+        _uiState.update { it.copy(customProxyError = null, playbackError = null) }
+        showTransientBanner("Custom server saved")
+        val currentTrack = _uiState.value.currentTrack
+        if (currentTrack != null) {
+            playTrack(currentTrack, _uiState.value.queue, overrideMode = _uiState.value.engineMode)
+        }
+    }
+
+    fun clearCustomProxyUrl() {
+        sessionManager.setCustomProxyUrl("")
+        youtubeRepository.resetProxyRotation()
+        _uiState.update { it.copy(customProxyError = null) }
+        showTransientBanner("Using automatic public rotation")
+    }
+
+    fun clearCustomProxyError() {
+        _uiState.update { it.copy(customProxyError = null) }
+    }
+
+    fun setAutoSkipUnavailable(enabled: Boolean) {
+        sessionManager.setAutoSkipUnavailable(enabled)
+        _uiState.update { it.copy(autoSkipUnavailable = enabled) }
+        showTransientBanner(
+            if (enabled) "Auto-skip lagu gagal diaktifkan" else "Auto-skip lagu gagal dimatikan"
+        )
+    }
+
+    fun resetProxyCooldowns() {
+        sessionManager.clearDirectExtractionBlock()
+        youtubeRepository.resetProxyRotation()
+        showTransientBanner("Cooldown server proxy direset")
+    }
+
+    fun openAlternativeSources() {
+        _uiState.update {
+            it.copy(
+                isStreamInfoOpen = true,
+                playbackError = null,
+                openAlternativesSignal = it.openAlternativesSignal + 1,
+            )
+        }
+        loadAlternativeSources()
+    }
+
     fun openSignInDialog() {
-        _uiState.update { it.copy(isSignInDialogOpen = true) }
+        _uiState.update { it.copy(isSignInDialogOpen = true, isWebPlayerSheetOpen = false) }
     }
 
     fun closeSignInDialog() {
@@ -888,10 +1089,16 @@ class PlayerViewModel(
         val signedIn = sessionManager.refreshSessionState()
         _uiState.update { it.copy(isSignInDialogOpen = false, isYouTubeSignedIn = signedIn) }
         if (signedIn) {
+            sessionManager.clearDirectExtractionBlock()
             showTransientBanner("YouTube session connected")
             val state = _uiState.value
             val currentTrack = state.currentTrack
-            if (currentTrack != null && (state.playbackError != null || state.streamMetadata?.isFallback == true)) {
+            if (currentTrack != null && (
+                    state.playbackError != null ||
+                        state.streamMetadata?.isFallback == true ||
+                        state.activePlayerKind == ActivePlayerKind.WEB_EMBED
+                    )
+            ) {
                 playTrack(currentTrack, state.queue)
             }
         }
@@ -938,6 +1145,13 @@ class PlayerViewModel(
             mediaController?.seekTo(safePos)
         }
         _uiState.update { it.copy(currentPositionMs = safePos) }
+    }
+
+    fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        _uiState.update { it.copy(volume = clamped) }
+        mediaController?.volume = clamped
+        embeddedController.setVolume(clamped)
     }
 
     fun skipNext() {
@@ -1009,11 +1223,11 @@ class PlayerViewModel(
         val track = _uiState.value.currentTrack ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingAlternatives = true, alternativesError = null) }
-            youtubeRepository.searchTracks("${track.title} ${track.artist}")
+            youtubeRepository.searchAllProviders("${track.title} ${track.artist}")
                 .onSuccess { results ->
                     _uiState.update {
                         it.copy(
-                            alternativeSources = results.take(10),
+                            alternativeSources = results.take(15),
                             isLoadingAlternatives = false,
                             alternativesError = null,
                         )
@@ -1086,5 +1300,9 @@ class PlayerViewModel(
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         super.onCleared()
+    }
+
+    companion object {
+        private const val MAX_CONSECUTIVE_AUTO_SKIPS = 5
     }
 }

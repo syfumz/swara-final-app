@@ -1,8 +1,6 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,45 +20,41 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.firebase.onGoogleSignInClicked
+import com.example.data.firebase.getAppVersionName
 import com.example.model.PlaybackEngineMode
+import com.example.model.TrackProvider
 import com.example.ui.components.BindLiquidGlassScroll
 import com.example.ui.components.GlassPillButton
 import com.example.ui.components.LiquidGlassCard
@@ -68,15 +62,22 @@ import com.example.ui.theme.SwaraBackground
 import com.example.ui.theme.SwaraGlassBorder
 import com.example.ui.theme.SwaraGlassBorderBright
 import com.example.ui.theme.SwaraGlassSurface
-import com.example.ui.theme.SwaraMonoFont
 import com.example.ui.theme.SwaraTextMuted
 import com.example.ui.theme.SwaraTextPrimary
 import com.example.ui.theme.SwaraTextSecondary
+import com.example.ui.theme.SwaraYouTubeRed
 import com.google.firebase.auth.FirebaseUser
-import kotlinx.coroutines.launch
+
+private enum class ProfileSheetType {
+    SETTINGS,
+    PLAYBACK,
+    SOURCE,
+    INFO,
+}
 
 @Composable
 fun ProfileScreen(
+    isYouTubeSignedIn: Boolean,
     isSignedIn: Boolean,
     userDisplayName: String?,
     userEmail: String?,
@@ -86,21 +87,30 @@ fun ProfileScreen(
     isGoogleSignInLoading: Boolean,
     authError: String?,
     engineMode: PlaybackEngineMode,
-    isYouTubeSignedIn: Boolean,
+    autoSkipUnavailable: Boolean,
+    customProxyUrl: String,
+    customProxyError: String?,
     bottomInsetPadding: Int,
+    onOpenYouTubeSignIn: () -> Unit,
+    onSignOutYouTube: () -> Unit,
     onGoogleSignInLoading: (Boolean) -> Unit,
     onAuthError: (String?) -> Unit,
     onGoogleSignedIn: (FirebaseUser) -> Unit,
     onSignOutGoogle: () -> Unit,
     onSwaraIdCopied: (String) -> Unit,
+    onSha1Copied: () -> Unit,
     onSelectEngineMode: (PlaybackEngineMode) -> Unit,
-    onOpenYouTubeSignIn: () -> Unit,
-    onSignOutYouTube: () -> Unit,
+    onToggleAutoSkip: (Boolean) -> Unit,
+    onResetProxyCooldowns: () -> Unit,
+    onSaveCustomProxyUrl: (String) -> Unit,
+    onClearCustomProxyUrl: () -> Unit,
+    onClearCustomProxyError: () -> Unit,
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val appVersion = remember(context) { getAppVersionName(context) }
+    var activeSheet by remember { mutableStateOf<ProfileSheetType?>(null) }
+
     BindLiquidGlassScroll(listState)
 
     LazyColumn(
@@ -126,7 +136,7 @@ fun ProfileScreen(
             )
         }
 
-        // Account Card (Guest Sign-In OR Signed-In Profile with SWARA-001 ID badge)
+        // Primary Card: Login YouTube (direct WebView session for playback)
         item {
             LiquidGlassCard(
                 modifier = Modifier
@@ -142,143 +152,76 @@ fun ProfileScreen(
                         .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    if (isSignedIn) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isYouTubeSignedIn) Color(0xFF4ADE80).copy(alpha = 0.16f)
+                                    else SwaraYouTubeRed.copy(alpha = 0.90f)
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            if (!userPhotoUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = userPhotoUrl,
-                                    contentDescription = userDisplayName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(CircleShape),
-                                )
-                            } else {
+                            Icon(
+                                imageVector = if (isYouTubeSignedIn) Icons.Rounded.VerifiedUser else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = if (isYouTubeSignedIn) Color(0xFF4ADE80) else Color.White,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.profile_yt_login_title),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = SwaraTextPrimary,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(56.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.12f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AccountCircle,
-                                        contentDescription = null,
-                                        tint = SwaraTextPrimary,
-                                        modifier = Modifier.size(34.dp),
-                                    )
-                                }
-                            }
-
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = userDisplayName?.takeIf { it.isNotBlank() } ?: "Swara Listener",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = SwaraTextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                        .background(
+                                            if (isYouTubeSignedIn) Color(0xFF4ADE80)
+                                            else SwaraTextMuted
+                                        ),
                                 )
-                                if (!userEmail.isNullOrBlank()) {
-                                    Text(
-                                        text = userEmail,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = SwaraTextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (isSyncingCloud) Icons.Rounded.CloudSync else Icons.Rounded.CloudDone,
-                                        contentDescription = null,
-                                        tint = if (isSyncingCloud) SwaraTextPrimary else Color(0xFF4ADE80),
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = stringResource(
-                                            if (isSyncingCloud) R.string.account_syncing else R.string.account_synced
-                                        ),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SwaraTextSecondary,
-                                    )
-                                }
+                                Text(
+                                    text = if (isYouTubeSignedIn) {
+                                        "Sesi YouTube terhubung"
+                                    } else {
+                                        "Belum terhubung"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isYouTubeSignedIn) Color(0xFF4ADE80) else SwaraTextSecondary,
+                                )
                             }
-                        }
-
-                        // Unique Sequential Swara Member ID Badge (SWARA-001, SWARA-002, ...)
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("swara_member_id_card"),
-                            shape = RoundedCornerShape(18.dp),
-                            color = Color.White.copy(alpha = 0.08f),
-                            border = BorderStroke(1.dp, SwaraGlassBorderBright),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = stringResource(R.string.profile_member_id_label),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SwaraTextMuted,
-                                    )
-                                    Text(
-                                        text = swaraId ?: "Assigning…",
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = SwaraMonoFont,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        color = SwaraTextPrimary,
-                                        modifier = Modifier.testTag("swara_member_id_value"),
-                                    )
-                                }
-                                if (!swaraId.isNullOrBlank()) {
-                                    IconButton(
-                                        onClick = {
-                                            clipboard.setText(AnnotatedString(swaraId))
-                                            onSwaraIdCopied(swaraId)
-                                        },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("copy_swara_id_button"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ContentCopy,
-                                            contentDescription = stringResource(R.string.profile_copy_id),
-                                            tint = SwaraTextPrimary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
+                            Text(
+                                text = if (isYouTubeSignedIn) {
+                                    "Sesi aktif digunakan saat memutar musik dari YouTube."
                                 } else {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier
-                                            .padding(end = 12.dp)
-                                            .size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = SwaraTextPrimary,
-                                    )
-                                }
-                            }
+                                    "Masuk sekali via browser resmi Google/YouTube untuk membantu mengurangi verifikasi bot."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SwaraTextSecondary,
+                            )
                         }
+                    }
 
+                    if (isYouTubeSignedIn) {
                         GlassPillButton(
-                            text = stringResource(R.string.account_sign_out_google),
-                            onClick = onSignOutGoogle,
+                            text = stringResource(R.string.profile_yt_logout_action),
+                            onClick = onSignOutYouTube,
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Logout,
@@ -287,265 +230,202 @@ fun ProfileScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                             },
-                            modifier = Modifier.testTag("sign_out_google_button"),
+                            modifier = Modifier.testTag("profile_yt_logout_button"),
                         )
                     } else {
-                        // Guest Mode Card
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(50.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.09f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CloudOff,
-                                    contentDescription = null,
-                                    tint = SwaraTextPrimary,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.profile_guest_title),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = SwaraTextPrimary,
-                                )
-                                Text(
-                                    text = stringResource(R.string.profile_guest_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SwaraTextSecondary,
-                                )
-                            }
-                        }
-
-                        if (!authError.isNullOrBlank()) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                            ) {
-                                Text(
-                                    text = authError,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SwaraTextPrimary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                )
-                            }
-                        }
-
                         Button(
-                            onClick = {
-                                if (!isGoogleSignInLoading) {
-                                    scope.launch {
-                                        onGoogleSignInClicked(
-                                            context = context,
-                                            onLoadingChange = onGoogleSignInLoading,
-                                            onError = onAuthError,
-                                            onSignedIn = onGoogleSignedIn,
-                                        )
-                                    }
-                                }
-                            },
-                            enabled = !isGoogleSignInLoading,
+                            onClick = onOpenYouTubeSignIn,
                             shape = RoundedCornerShape(50),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = SwaraTextPrimary,
                                 contentColor = SwaraBackground,
-                                disabledContainerColor = SwaraTextPrimary.copy(alpha = 0.65f),
-                                disabledContentColor = SwaraBackground,
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp)
-                                .testTag("google_sign_in_button"),
+                                .testTag("profile_yt_login_button"),
                         ) {
-                            if (isGoogleSignInLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = SwaraBackground,
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(modifier = Modifier.size(10.dp))
-                                Text(
-                                    text = stringResource(R.string.auth_signing_in),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.AccountCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(modifier = Modifier.size(10.dp))
-                                Text(
-                                    text = stringResource(R.string.auth_sign_in_google),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(
+                                text = stringResource(R.string.profile_yt_login_action),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Optional YouTube Session Card (reduces bot checks on direct stream extraction)
+        // Clean Menu List Card (Pengaturan, Pemutaran, Source, Informasi)
         item {
+            val settingsSubtitle = when {
+                isSignedIn && !swaraId.isNullOrBlank() -> "Tersinkronisasi • $swaraId"
+                isSignedIn -> "Tersinkronisasi ke Firebase"
+                autoSkipUnavailable -> "Mode lokal • Auto-skip aktif"
+                else -> "Mode lokal • Sinkronkan data"
+            }
+
             LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 600.dp),
                 shape = RoundedCornerShape(24.dp),
                 backgroundColor = SwaraGlassSurface,
                 borderColor = SwaraGlassBorder,
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            tint = if (isYouTubeSignedIn) Color(0xFF4ADE80) else SwaraTextPrimary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.account_yt_session),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = SwaraTextPrimary,
-                            )
-                            Text(
-                                text = if (isYouTubeSignedIn) {
-                                    "Browser session connected to help avoid bot checks."
-                                } else {
-                                    "Optional separate login if YouTube asks to confirm you're not a bot."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SwaraTextSecondary,
-                            )
-                        }
-                    }
-                    GlassPillButton(
-                        text = if (isYouTubeSignedIn) "Disconnect YouTube" else "Connect YouTube",
-                        onClick = {
-                            if (isYouTubeSignedIn) onSignOutYouTube() else onOpenYouTubeSignIn()
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ProfileMenuRow(
+                        icon = Icons.Rounded.Settings,
+                        title = stringResource(R.string.profile_menu_settings),
+                        subtitle = settingsSubtitle,
+                        onClick = { activeSheet = ProfileSheetType.SETTINGS },
+                        testTag = "profile_menu_settings",
+                    )
+                    HorizontalDivider(
+                        color = SwaraGlassBorder,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                    ProfileMenuRow(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = stringResource(R.string.profile_menu_playback),
+                        subtitle = engineMode.displayName,
+                        onClick = { activeSheet = ProfileSheetType.PLAYBACK },
+                        testTag = "profile_menu_playback",
+                    )
+                    HorizontalDivider(
+                        color = SwaraGlassBorder,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                    ProfileMenuRow(
+                        icon = Icons.Rounded.LibraryMusic,
+                        title = stringResource(R.string.profile_menu_source),
+                        subtitle = if (customProxyUrl.isNotBlank()) {
+                            "${TrackProvider.entries.size} sumber full-length • Server kustom"
+                        } else {
+                            "${TrackProvider.entries.size} sumber full-length aktif"
                         },
-                        modifier = Modifier.testTag("profile_yt_session_button"),
+                        onClick = { activeSheet = ProfileSheetType.SOURCE },
+                        testTag = "profile_menu_source",
+                    )
+                    HorizontalDivider(
+                        color = SwaraGlassBorder,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                    ProfileMenuRow(
+                        icon = Icons.Rounded.Info,
+                        title = stringResource(R.string.profile_menu_info),
+                        subtitle = "Versi $appVersion • SHA-1 & status Firebase",
+                        onClick = { activeSheet = ProfileSheetType.INFO },
+                        testTag = "profile_menu_info",
                     )
                 }
             }
         }
+    }
 
-        // Playback Engine Settings Card
-        item {
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                backgroundColor = SwaraGlassSurface,
-                borderColor = SwaraGlassBorder,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = null,
-                            tint = SwaraTextPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.profile_engine_title),
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = SwaraTextPrimary,
-                        )
-                    }
+    when (activeSheet) {
+        ProfileSheetType.SETTINGS -> ProfileSettingsSheet(
+            isSignedIn = isSignedIn,
+            userDisplayName = userDisplayName,
+            userEmail = userEmail,
+            userPhotoUrl = userPhotoUrl,
+            swaraId = swaraId,
+            isSyncingCloud = isSyncingCloud,
+            isGoogleSignInLoading = isGoogleSignInLoading,
+            authError = authError,
+            autoSkipUnavailable = autoSkipUnavailable,
+            onGoogleSignInLoading = onGoogleSignInLoading,
+            onAuthError = onAuthError,
+            onGoogleSignedIn = onGoogleSignedIn,
+            onSignOutGoogle = onSignOutGoogle,
+            onSwaraIdCopied = onSwaraIdCopied,
+            onOpenInfoSheet = { activeSheet = ProfileSheetType.INFO },
+            onToggleAutoSkip = onToggleAutoSkip,
+            onResetProxyCooldowns = onResetProxyCooldowns,
+            onDismiss = { activeSheet = null },
+        )
+        ProfileSheetType.PLAYBACK -> ProfilePlaybackSheet(
+            engineMode = engineMode,
+            onSelectEngineMode = onSelectEngineMode,
+            onDismiss = { activeSheet = null },
+        )
+        ProfileSheetType.SOURCE -> ProfileSourceSheet(
+            customProxyUrl = customProxyUrl,
+            customProxyError = customProxyError,
+            onSaveCustomProxyUrl = onSaveCustomProxyUrl,
+            onClearCustomProxyUrl = onClearCustomProxyUrl,
+            onClearCustomProxyError = onClearCustomProxyError,
+            onDismiss = { activeSheet = null },
+        )
+        ProfileSheetType.INFO -> ProfileInfoSheet(
+            onSha1Copied = onSha1Copied,
+            onDismiss = { activeSheet = null },
+        )
+        null -> Unit
+    }
+}
 
-                    PlaybackEngineMode.entries.forEach { mode ->
-                        val selected = engineMode == mode
-                        val shape = RoundedCornerShape(14.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
-                                .clip(shape)
-                                .background(
-                                    if (selected) Color.White.copy(alpha = 0.12f)
-                                    else Color.White.copy(alpha = 0.04f)
-                                )
-                                .border(
-                                    1.dp,
-                                    if (selected) SwaraGlassBorderBright else Color.Transparent,
-                                    shape,
-                                )
-                                .clickable { onSelectEngineMode(mode) }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                .testTag("profile_engine_${mode.name.lowercase()}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                contentDescription = null,
-                                tint = if (selected) SwaraTextPrimary else SwaraTextMuted,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = mode.displayName,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                color = if (selected) SwaraTextPrimary else SwaraTextSecondary,
-                            )
-                        }
-                    }
-                }
-            }
+@Composable
+private fun ProfileMenuRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 14.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = SwaraTextPrimary,
+                modifier = Modifier.size(20.dp),
+            )
         }
-
-        // Info footnote
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Info,
-                    contentDescription = null,
-                    tint = SwaraTextMuted,
-                    modifier = Modifier
-                        .padding(top = 1.dp)
-                        .size(16.dp),
-                )
-                Text(
-                    text = "Listening works immediately without signing in. Local favorites and history merge automatically once you sign in with Google.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SwaraTextMuted,
-                )
-            }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = SwaraTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = SwaraTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = SwaraTextMuted,
+            modifier = Modifier.size(22.dp),
+        )
     }
 }

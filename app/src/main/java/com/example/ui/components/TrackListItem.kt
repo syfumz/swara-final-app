@@ -139,6 +139,19 @@ fun SwaraTrackRow(
                         )
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = track.sourceBadgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SwaraTextSecondary,
+                        maxLines = 1,
+                    )
+                }
             }
 
             IconButton(

@@ -10,7 +10,7 @@ plugins {
 
 android {
   namespace = "com.example"
-  compileSdk { version = release(36) { minorApiLevel = 1 } }
+  compileSdk { version = release(37) }
 
   defaultConfig {
     applicationId = "com.aistudio.swara.kxmpzq"
@@ -126,6 +126,8 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation(libs.innertubex)
+  implementation(libs.ktor.client.okhttp)
   implementation(libs.newpipe.extractor)
   implementation(libs.media3.exoplayer)
   implementation(libs.media3.session)

@@ -4,8 +4,12 @@ import com.example.model.ActivePlayerKind
 import com.example.model.PlaybackEngineMode
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
+import com.example.model.TrackProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -22,17 +26,137 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
  */
 class YouTubeAudioRepository(
     private val sessionManager: YouTubeSessionManager? = null,
+    private val innerTubeXClient: InnerTubeXClient = InnerTubeXClient(sessionManager = sessionManager),
     private val innerTubeClient: InnerTubeClient = InnerTubeClient(sessionManager = sessionManager),
-    private val pipedInvidiousClient: PipedInvidiousClient = PipedInvidiousClient(),
+    private val pipedInvidiousClient: PipedInvidiousClient = PipedInvidiousClient(
+        customProxyUrlProvider = {
+            (sessionManager ?: YouTubeSessionManager.sharedSessionManager)
+                ?.customProxyUrl
+                ?.value
+                ?.takeIf { it.isNotBlank() }
+        },
+    ),
+    private val openProviders: OpenMusicProvidersClient = OpenMusicProvidersClient(),
 ) {
 
     init {
         ensureInitialized()
     }
 
+    fun resetProxyRotation() {
+        pipedInvidiousClient.resetHealthAndRefresh()
+    }
+
+    /**
+     * Searches YouTube Music and full-length open music providers in parallel, merging
+     * results into one deduplicated list with fast per-provider timeouts.
+     */
+    suspend fun searchAllProviders(query: String): Result<List<SwaraTrack>> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
+
+        coroutineScope {
+            val youtubeDeferred = async {
+                withTimeoutOrNull(6_500L) { searchTracks(trimmed).getOrNull().orEmpty() }.orEmpty()
+            }
+            val audiusDeferred = async {
+                withTimeoutOrNull(5_500L) { openProviders.searchAudius(trimmed, limit = 10).getOrNull().orEmpty() }.orEmpty()
+            }
+            val archiveDeferred = async {
+                withTimeoutOrNull(5_500L) { openProviders.searchInternetArchive(trimmed, limit = 8).getOrNull().orEmpty() }.orEmpty()
+            }
+
+            val merged = OpenMusicProvidersClient.mergeUnifiedResults(
+                audius = audiusDeferred.await(),
+                youtube = youtubeDeferred.await(),
+                archive = archiveDeferred.await(),
+            )
+            Result.success(merged)
+        }
+    }
+
+    suspend fun extractStreamForTrack(
+        track: SwaraTrack,
+        mode: PlaybackEngineMode = PlaybackEngineMode.AUTO,
+        skipEngines: Set<PlaybackEngineMode> = emptySet(),
+    ): Result<StreamMetadata> = withContext(Dispatchers.IO) {
+        if (OpenMusicProvidersClient.isLegacyRemovedPreviewUrl(track.videoUrl)) {
+            return@withContext Result.failure(
+                IllegalStateException("Provider preview 30 detik sudah dihapus.")
+            )
+        }
+        if (track.provider != TrackProvider.YOUTUBE) {
+            return@withContext openProviders.resolveStream(track)
+        }
+        extractBestAudioStream(track.videoUrl, mode, skipEngines)
+    }
+
+    /**
+     * Searches non-YouTube full-length open providers (Audius & Internet Archive) for a matching
+     * track when YouTube extraction fails. Never falls back to 30s previews.
+     */
+    suspend fun findAndResolveCrossProviderFallback(
+        track: SwaraTrack,
+    ): Result<Pair<SwaraTrack, StreamMetadata>> = withContext(Dispatchers.IO) {
+        val cleanTitle = OpenMusicProvidersClient.normalizeMatchText(track.title)
+        val cleanArtist = OpenMusicProvidersClient.normalizeArtistText(track.artist)
+        val cleanedQuery = "$cleanTitle $cleanArtist"
+            .trim()
+            .ifBlank { track.title }
+
+        coroutineScope {
+            val audiusDeferred = async {
+                withTimeoutOrNull(5_000L) { openProviders.searchAudius(cleanedQuery, limit = 10).getOrNull().orEmpty() }.orEmpty()
+            }
+            val archiveDeferred = async {
+                withTimeoutOrNull(5_000L) { openProviders.searchInternetArchive(cleanedQuery, limit = 6).getOrNull().orEmpty() }.orEmpty()
+            }
+
+            val fullPool = audiusDeferred.await() + archiveDeferred.await()
+            val orderedCandidates = fullPool
+                .filter {
+                    OpenMusicProvidersClient.isReliableFallbackMatch(
+                        targetTitle = track.title,
+                        targetArtist = track.artist,
+                        targetDurationSeconds = track.durationSeconds,
+                        candidate = it,
+                    )
+                }
+                .sortedByDescending { OpenMusicProvidersClient.matchScore(track.title, track.artist, it) }
+                .take(3)
+
+            var lastError: Throwable? = null
+            for (candidate in orderedCandidates) {
+                val resolved = openProviders.resolveStream(candidate)
+                if (resolved.isSuccess) {
+                    val baseMeta = resolved.getOrThrow()
+                    return@coroutineScope Result.success(
+                        candidate to baseMeta.copy(
+                            isFallback = true,
+                            fallbackNote = "Matched full track via ${candidate.provider.displayName}",
+                        )
+                    )
+                }
+                lastError = resolved.exceptionOrNull()
+            }
+
+            Result.failure(
+                lastError ?: IllegalStateException("Tidak ditemukan versi yang cocok di Audius atau Archive.")
+            )
+        }
+    }
+
     suspend fun searchTracks(query: String): Result<List<SwaraTrack>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
+
+        val innerTubeXResult = innerTubeXClient.searchMusic(trimmed)
+        if (innerTubeXResult.isSuccess) {
+            val items = innerTubeXResult.getOrNull().orEmpty()
+            if (items.isNotEmpty()) {
+                return@withContext Result.success(items)
+            }
+        }
 
         val innerTubeResult = innerTubeClient.searchMusic(trimmed)
         if (innerTubeResult.isSuccess) {
@@ -42,7 +166,32 @@ class YouTubeAudioRepository(
             }
         }
 
-        searchTracksWithNewPipe(trimmed)
+        val newPipeResult = searchTracksWithNewPipe(trimmed)
+        if (newPipeResult.isSuccess) {
+            val items = newPipeResult.getOrNull().orEmpty()
+            if (items.isNotEmpty()) {
+                return@withContext Result.success(items)
+            }
+        }
+
+        val proxyResult = pipedInvidiousClient.searchTracks(trimmed)
+        if (proxyResult.isSuccess) {
+            val items = proxyResult.getOrNull().orEmpty()
+            if (items.isNotEmpty()) {
+                return@withContext Result.success(items)
+            }
+        }
+
+        val fallbackFailure = proxyResult.exceptionOrNull()
+            ?: newPipeResult.exceptionOrNull()
+            ?: innerTubeResult.exceptionOrNull()
+            ?: innerTubeXResult.exceptionOrNull()
+
+        if (fallbackFailure != null) {
+            Result.failure(fallbackFailure)
+        } else {
+            Result.success(emptyList())
+        }
     }
 
     suspend fun extractBestAudioStream(
@@ -57,26 +206,28 @@ class YouTubeAudioRepository(
             return@withContext Result.success(buildWebEmbedMetadata(videoId, videoUrl, isFallback = false, fallbackNote = null))
         }
 
-        // Fast-path: if bot-check was already detected on this session/IP in AUTO mode,
-        // jump directly to the Watch-Page Web Player instead of stalling 10-30s per track.
-        if (mode == PlaybackEngineMode.AUTO && currentSession()?.isDirectExtractionBlocked() == true) {
-            return@withContext Result.success(
-                buildWebEmbedMetadata(
-                    videoId = videoId,
-                    videoUrl = videoUrl,
-                    isFallback = true,
-                    fallbackNote = "YouTube bot check active • Fast jump to Web Player",
-                )
-            )
-        }
+        // Fast-path: if bot-check was already detected on direct YouTube clients in AUTO mode,
+        // skip INNERTUBE/NEWPIPE to avoid stalling, but ALWAYS try Piped/Invidious before Web Player.
+        val directBlocked = mode == PlaybackEngineMode.AUTO &&
+            currentSession()?.isDirectExtractionBlocked() == true &&
+            currentSession()?.isSignedIn?.value != true
 
         val orderedEngines = when (mode) {
-            PlaybackEngineMode.AUTO -> listOf(
-                PlaybackEngineMode.INNERTUBE,
-                PlaybackEngineMode.NEWPIPE,
-                PlaybackEngineMode.PIPED_INVIDIOUS,
-                PlaybackEngineMode.WEB_EMBED,
-            )
+            PlaybackEngineMode.AUTO -> if (directBlocked) {
+                listOf(
+                    PlaybackEngineMode.PIPED_INVIDIOUS,
+                    PlaybackEngineMode.WEB_EMBED,
+                )
+            } else {
+                listOf(
+                    PlaybackEngineMode.INNERTUBEX,
+                    PlaybackEngineMode.INNERTUBE,
+                    PlaybackEngineMode.NEWPIPE,
+                    PlaybackEngineMode.PIPED_INVIDIOUS,
+                    PlaybackEngineMode.WEB_EMBED,
+                )
+            }
+            PlaybackEngineMode.INNERTUBEX -> listOf(PlaybackEngineMode.INNERTUBEX)
             PlaybackEngineMode.INNERTUBE -> listOf(PlaybackEngineMode.INNERTUBE)
             PlaybackEngineMode.NEWPIPE -> listOf(PlaybackEngineMode.NEWPIPE)
             PlaybackEngineMode.PIPED_INVIDIOUS -> listOf(PlaybackEngineMode.PIPED_INVIDIOUS)
@@ -85,31 +236,45 @@ class YouTubeAudioRepository(
 
         var lastReason: String? = null
         var attemptedAnyDirect = false
+        var hitBotCheckOnDirect = directBlocked
 
         for (engine in orderedEngines) {
             when (engine) {
-                PlaybackEngineMode.INNERTUBE -> {
+                PlaybackEngineMode.INNERTUBEX -> {
                     attemptedAnyDirect = true
-                    val res = innerTubeClient.extractBestAudioStream(videoUrl)
+                    val res = innerTubeXClient.extractBestAudioStream(videoUrl)
                     if (res.isSuccess) {
                         return@withContext res
                     }
                     val rawErr = res.exceptionOrNull()?.localizedMessage
                     lastReason = summarizeError(rawErr)
                     if (mode == PlaybackEngineMode.AUTO && isBotCheckError(rawErr)) {
+                        hitBotCheckOnDirect = true
                         currentSession()?.markDirectExtractionBlocked()
-                        return@withContext Result.success(
-                            buildWebEmbedMetadata(
-                                videoId = videoId,
-                                videoUrl = videoUrl,
-                                isFallback = true,
-                                fallbackNote = "Bot check detected • Fast jump to Web Player",
-                            )
-                        )
+                    }
+                }
+                PlaybackEngineMode.INNERTUBE -> {
+                    attemptedAnyDirect = true
+                    if (mode == PlaybackEngineMode.AUTO && hitBotCheckOnDirect) {
+                        continue
+                    }
+                    val res = innerTubeClient.extractBestAudioStream(videoUrl)
+                    if (res.isSuccess) {
+                        return@withContext res
+                    }
+                    val rawErr = res.exceptionOrNull()?.localizedMessage
+                    lastReason = summarizeError(rawErr) ?: lastReason
+                    if (mode == PlaybackEngineMode.AUTO && isBotCheckError(rawErr)) {
+                        hitBotCheckOnDirect = true
+                        currentSession()?.markDirectExtractionBlocked()
                     }
                 }
                 PlaybackEngineMode.NEWPIPE -> {
                     attemptedAnyDirect = true
+                    if (mode == PlaybackEngineMode.AUTO && hitBotCheckOnDirect) {
+                        // Direct YouTube endpoints share the same IP reputation; jump straight to Piped/Invidious proxy
+                        continue
+                    }
                     val res = extractBestAudioWithNewPipe(videoUrl)
                     if (res.isSuccess) {
                         val meta = res.getOrThrow()
@@ -123,15 +288,8 @@ class YouTubeAudioRepository(
                     val rawErr = res.exceptionOrNull()?.localizedMessage
                     lastReason = summarizeError(rawErr) ?: lastReason
                     if (mode == PlaybackEngineMode.AUTO && isBotCheckError(rawErr)) {
+                        hitBotCheckOnDirect = true
                         currentSession()?.markDirectExtractionBlocked()
-                        return@withContext Result.success(
-                            buildWebEmbedMetadata(
-                                videoId = videoId,
-                                videoUrl = videoUrl,
-                                isFallback = true,
-                                fallbackNote = "Bot check detected • Fast jump to Web Player",
-                            )
-                        )
                     }
                 }
                 PlaybackEngineMode.PIPED_INVIDIOUS -> {
@@ -141,8 +299,14 @@ class YouTubeAudioRepository(
                         val meta = res.getOrThrow()
                         return@withContext Result.success(
                             meta.copy(
-                                isFallback = mode == PlaybackEngineMode.AUTO && lastReason != null,
-                                fallbackNote = if (mode == PlaybackEngineMode.AUTO) lastReason else null,
+                                isFallback = mode == PlaybackEngineMode.AUTO,
+                                fallbackNote = if (mode == PlaybackEngineMode.AUTO) {
+                                    lastReason ?: if (hitBotCheckOnDirect) {
+                                        "Switched to Piped/Invidious proxy (YouTube bot check)"
+                                    } else {
+                                        null
+                                    }
+                                } else null,
                             )
                         )
                     }
@@ -214,7 +378,13 @@ class YouTubeAudioRepository(
         if (raw.isNullOrBlank()) return null
         return when {
             raw.contains("not a bot", ignoreCase = true) || raw.contains("LOGIN_REQUIRED", ignoreCase = true) ->
-                "YouTube bot check triggered (sign in or fallback active)"
+                "YouTube bot check triggered (auto-rotating active proxies)"
+            raw.contains("HTTP 500", ignoreCase = true) ->
+                "Public server failed for this track (HTTP 500). Try another source or retry."
+            raw.contains("429", ignoreCase = true) ->
+                "Proxy instance rate-limited (HTTP 429) — retrying next server"
+            raw.contains("busy or unavailable", ignoreCase = true) ->
+                "All active Piped/Invidious instances are busy right now"
             raw.contains("403", ignoreCase = true) -> "Stream returned HTTP 403"
             raw.contains("timeout", ignoreCase = true) -> "Connection timed out"
             else -> raw.take(110)

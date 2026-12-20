@@ -29,4 +29,13 @@
     <string name="profile_member_id_label">SWARA MEMBER ID</string>
     <string name="profile_copy_id">Copy Member ID</string>
     <string name="profile_engine_title">Playback engine</string>
+    <string name="profile_login_google_title">Login Google</string>
+    <string name="profile_menu_settings">Pengaturan</string>
+    <string name="profile_menu_playback">Pemutaran</string>
+    <string name="profile_menu_source">Source</string>
+    <string name="profile_menu_info">Informasi</string>
+    <string name="profile_yt_login_title">Login YouTube</string>
+    <string name="profile_yt_login_action">Login YouTube</string>
+    <string name="profile_yt_logout_action">Putuskan YouTube</string>
+    <string name="profile_sync_section_title">SINKRONKAN DATA (FIREBASE)</string>
 </resources>

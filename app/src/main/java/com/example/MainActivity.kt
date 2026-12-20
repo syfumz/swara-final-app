@@ -18,6 +18,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -198,6 +199,7 @@ fun SwaraRootApp() {
                     }
                     SwaraTab.PROFILE -> {
                         ProfileScreen(
+                            isYouTubeSignedIn = uiState.isYouTubeSignedIn,
                             isSignedIn = uiState.signedInUserId != null,
                             userDisplayName = uiState.userDisplayName,
                             userEmail = uiState.userEmail,
@@ -207,16 +209,24 @@ fun SwaraRootApp() {
                             isGoogleSignInLoading = uiState.isGoogleSignInLoading,
                             authError = uiState.authError,
                             engineMode = uiState.engineMode,
-                            isYouTubeSignedIn = uiState.isYouTubeSignedIn,
+                            autoSkipUnavailable = uiState.autoSkipUnavailable,
+                            customProxyUrl = uiState.customProxyUrl,
+                            customProxyError = uiState.customProxyError,
                             bottomInsetPadding = bottomContentPadding,
+                            onOpenYouTubeSignIn = viewModel::openSignInDialog,
+                            onSignOutYouTube = viewModel::signOutYouTube,
                             onGoogleSignInLoading = viewModel::setGoogleSignInLoading,
                             onAuthError = viewModel::setAuthError,
                             onGoogleSignedIn = viewModel::onGoogleSignedIn,
                             onSignOutGoogle = { viewModel.signOutGoogle(context) },
                             onSwaraIdCopied = viewModel::onSwaraIdCopied,
+                            onSha1Copied = { viewModel.onSwaraIdCopied("SHA-1") },
                             onSelectEngineMode = viewModel::selectEngineMode,
-                            onOpenYouTubeSignIn = viewModel::openSignInDialog,
-                            onSignOutYouTube = viewModel::signOutYouTube,
+                            onToggleAutoSkip = viewModel::setAutoSkipUnavailable,
+                            onResetProxyCooldowns = viewModel::resetProxyCooldowns,
+                            onSaveCustomProxyUrl = viewModel::saveCustomProxyUrl,
+                            onClearCustomProxyUrl = viewModel::clearCustomProxyUrl,
+                            onClearCustomProxyError = viewModel::clearCustomProxyError,
                         )
                     }
                 }
@@ -253,12 +263,14 @@ fun SwaraRootApp() {
                     isExtractingStream = uiState.isExtractingStream,
                     currentPositionMs = uiState.currentPositionMs,
                     durationMs = uiState.durationMs,
+                    volume = uiState.volume,
                     isLiked = likedUrls.contains(activeTrack.videoUrl),
                     lyricsState = uiState.lyricsState,
                     isLyricsSheetOpen = uiState.isLyricsSheetOpen,
                     onClose = viewModel::closeNowPlaying,
                     onTogglePlayPause = viewModel::togglePlayPause,
                     onSeekTo = viewModel::seekTo,
+                    onVolumeChange = viewModel::setVolume,
                     onSkipPrevious = viewModel::skipPrevious,
                     onSkipNext = viewModel::skipNext,
                     onToggleLike = { viewModel.toggleLike(activeTrack) },
@@ -291,6 +303,13 @@ fun SwaraRootApp() {
                 onDismiss = viewModel::closeStreamInfo,
                 onRequestForceChange = viewModel::loadAlternativeSources,
                 onSelectAlternativeSource = viewModel::switchToAlternativeSource,
+                onRetryStream = viewModel::retryCurrentTrack,
+                customProxyUrl = uiState.customProxyUrl,
+                customProxyError = uiState.customProxyError,
+                onSaveCustomProxyUrl = viewModel::saveCustomProxyUrl,
+                onClearCustomProxyUrl = viewModel::clearCustomProxyUrl,
+                onClearCustomProxyError = viewModel::clearCustomProxyError,
+                openAlternativesSignal = uiState.openAlternativesSignal,
             )
         }
 
@@ -298,10 +317,18 @@ fun SwaraRootApp() {
         BackHandler(enabled = uiState.isWebPlayerSheetOpen) {
             viewModel.closeWebPlayerSheet()
         }
+        val needsYouTubeConnect = !uiState.isYouTubeSignedIn && (
+            uiState.webPlayerNeedsInteraction ||
+                uiState.playbackError?.contains("bot", ignoreCase = true) == true ||
+                uiState.playbackError?.contains("verification", ignoreCase = true) == true ||
+                uiState.playbackError?.contains("LOGIN_REQUIRED", ignoreCase = true) == true
+            )
         EmbeddedYouTubeWebViewHost(
             controller = viewModel.embeddedController,
             isActive = uiState.activePlayerKind == ActivePlayerKind.WEB_EMBED,
             isExpanded = uiState.isWebPlayerSheetOpen,
+            showConnectYouTubeBanner = needsYouTubeConnect,
+            onConnectYouTube = viewModel::openSignInDialog,
             onCollapse = viewModel::closeWebPlayerSheet,
             modifier = Modifier.align(Alignment.TopStart),
         )
@@ -310,6 +337,8 @@ fun SwaraRootApp() {
         if (uiState.isSignInDialogOpen) {
             YouTubeSignInDialog(
                 sessionManager = viewModel.sessionManager,
+                firebaseEmail = uiState.userEmail,
+                onEmailCopied = viewModel::onSwaraIdCopied,
                 onSignedIn = viewModel::onYouTubeSignedIn,
                 onDismiss = viewModel::closeSignInDialog,
             )
@@ -344,6 +373,12 @@ fun SwaraRootApp() {
         val playbackError = uiState.playbackError
         val syncError = uiState.syncError
         if (playbackError != null) {
+            val isBotCheckError = !uiState.isYouTubeSignedIn && (
+                uiState.webPlayerNeedsInteraction ||
+                    playbackError.contains("bot", ignoreCase = true) ||
+                    playbackError.contains("verification", ignoreCase = true) ||
+                    playbackError.contains("LOGIN_REQUIRED", ignoreCase = true)
+                )
             Snackbar(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -352,15 +387,29 @@ fun SwaraRootApp() {
                 shape = RoundedCornerShape(18.dp),
                 containerColor = SwaraSheetBackground,
                 contentColor = SwaraTextPrimary,
+                actionOnNewLine = true,
                 action = {
                     Row {
+                        if (uiState.currentTrack != null) {
+                            TextButton(onClick = viewModel::retryCurrentTrack) {
+                                Text("Retry", color = Color.White)
+                            }
+                            TextButton(onClick = viewModel::openAlternativeSources) {
+                                Text("Other source", color = Color.White)
+                            }
+                        }
+                        if (isBotCheckError) {
+                            TextButton(onClick = viewModel::openSignInDialog) {
+                                Text("Connect", color = Color.White)
+                            }
+                        }
                         if (uiState.activePlayerKind == ActivePlayerKind.WEB_EMBED) {
                             TextButton(onClick = viewModel::openWebPlayerSheet) {
-                                Text("Show Player", color = Color.White)
+                                Text("Player", color = Color.White)
                             }
-                        } else if (uiState.currentTrack != null) {
+                        } else if (uiState.currentTrack != null && !isBotCheckError) {
                             TextButton(onClick = viewModel::retryWithWebEmbed) {
-                                Text("Web Player", color = Color.White)
+                                Text("Web", color = Color.White)
                             }
                         }
                         TextButton(onClick = viewModel::clearPlaybackError) {
@@ -369,11 +418,17 @@ fun SwaraRootApp() {
                     }
                 },
             ) {
-                Text(
-                    text = playbackError,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SwaraTextPrimary,
-                )
+                Column {
+                    Text(
+                        text = if (isBotCheckError) {
+                            "YouTube requested bot verification. Your Swara Google login is separate from YouTube Web cookies."
+                        } else {
+                            playbackError
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SwaraTextPrimary,
+                    )
+                }
             }
         } else if (syncError != null) {
             Snackbar(

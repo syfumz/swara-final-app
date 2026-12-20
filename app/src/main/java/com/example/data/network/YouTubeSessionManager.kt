@@ -35,6 +35,14 @@ class YouTubeSessionManager(context: Context) {
     private val _engineMode = MutableStateFlow(loadEngineMode())
     val engineMode: StateFlow<PlaybackEngineMode> = _engineMode.asStateFlow()
 
+    private val _customProxyUrl = MutableStateFlow(loadCustomProxyUrl())
+    val customProxyUrl: StateFlow<String> = _customProxyUrl.asStateFlow()
+
+    private val _autoSkipUnavailable = MutableStateFlow(
+        prefs.getBoolean(KEY_AUTO_SKIP_UNAVAILABLE, true)
+    )
+    val autoSkipUnavailable: StateFlow<Boolean> = _autoSkipUnavailable.asStateFlow()
+
     @Volatile
     private var cachedVisitorData: String? = prefs.getString(KEY_VISITOR_DATA, null)
 
@@ -62,9 +70,42 @@ class YouTubeSessionManager(context: Context) {
     }
 
     private fun loadEngineMode(): PlaybackEngineMode {
+        if (!prefs.getBoolean(KEY_AUTO_MIGRATED_V2, false)) {
+            prefs.edit()
+                .putString(KEY_ENGINE_MODE, PlaybackEngineMode.AUTO.name)
+                .putBoolean(KEY_AUTO_MIGRATED_V2, true)
+                .apply()
+            return PlaybackEngineMode.AUTO
+        }
         val raw = prefs.getString(KEY_ENGINE_MODE, PlaybackEngineMode.AUTO.name)
         return runCatching { PlaybackEngineMode.valueOf(raw ?: PlaybackEngineMode.AUTO.name) }
             .getOrDefault(PlaybackEngineMode.AUTO)
+    }
+
+    private fun loadCustomProxyUrl(): String {
+        val raw = prefs.getString(KEY_CUSTOM_PROXY_URL, "").orEmpty()
+        return ProxyInstanceHealthTracker.normalizeBaseUrl(raw).orEmpty()
+    }
+
+    /**
+     * Persists a user-supplied self-hosted HTTPS Piped/Invidious base URL.
+     * Blank input clears the override and restores automatic public rotation.
+     */
+    fun setCustomProxyUrl(raw: String): Boolean {
+        if (raw.isBlank()) {
+            _customProxyUrl.value = ""
+            prefs.edit().remove(KEY_CUSTOM_PROXY_URL).apply()
+            return true
+        }
+        val normalized = ProxyInstanceHealthTracker.normalizeBaseUrl(raw) ?: return false
+        _customProxyUrl.value = normalized
+        prefs.edit().putString(KEY_CUSTOM_PROXY_URL, normalized).apply()
+        return true
+    }
+
+    fun setAutoSkipUnavailable(enabled: Boolean) {
+        _autoSkipUnavailable.value = enabled
+        prefs.edit().putBoolean(KEY_AUTO_SKIP_UNAVAILABLE, enabled).apply()
     }
 
     fun getYouTubeCookies(): String {
@@ -232,6 +273,9 @@ class YouTubeSessionManager(context: Context) {
     companion object {
         private const val PREFS_NAME = "swara_session_prefs"
         private const val KEY_ENGINE_MODE = "playback_engine_mode"
+        private const val KEY_AUTO_MIGRATED_V2 = "playback_engine_auto_migrated_v2"
+        private const val KEY_CUSTOM_PROXY_URL = "custom_proxy_base_url"
+        private const val KEY_AUTO_SKIP_UNAVAILABLE = "auto_skip_unavailable_tracks"
         private const val KEY_VISITOR_DATA = "yt_visitor_data"
         private const val KEY_VISITOR_TIME = "yt_visitor_time"
         private const val KEY_YT_SESSION_ACTIVE = "yt_session_active"

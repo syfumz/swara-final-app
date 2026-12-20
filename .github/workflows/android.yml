@@ -27,17 +27,22 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools
+          packages: platform-tools platforms;android-37.0
 
       - name: Prepare debug signing key
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+          if [ -n "${DEBUG_KEYSTORE_BASE64}" ]; then
+            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > debug.keystore
+            echo "Decoded debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
+          elif [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
             echo "Decoded debug.keystore from debug.keystore.base64"
           elif [ -f debug.keystore ]; then
             echo "debug.keystore already present"
           else
-            echo "::warning::debug.keystore.base64 not found; generating a fresh debug keystore (SHA-1 may differ from Firebase OAuth client)."
+            echo "::warning::No DEBUG_KEYSTORE_BASE64 secret or debug.keystore.base64 found; generating a fresh debug keystore (SHA-1 will differ from Firebase OAuth client!)."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -48,6 +53,8 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          echo "Active APK signing fingerprints:"
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
 
       - name: Prepare and validate google-services.json
         env:

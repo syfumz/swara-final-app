@@ -5,6 +5,7 @@ enum class PlaybackEngineMode(
     val shortLabel: String,
 ) {
     AUTO("Auto (Smart Fallback)", "Auto"),
+    INNERTUBEX("InnerTubeX (Library)", "InnerTubeX"),
     INNERTUBE("InnerTube API", "InnerTube"),
     NEWPIPE("NewPipeExtractor", "NewPipe"),
     PIPED_INVIDIOUS("Piped / Invidious", "Piped"),
@@ -16,6 +17,26 @@ enum class ActivePlayerKind(val label: String) {
     WEB_EMBED("Web Player"),
 }
 
+enum class TrackProvider(
+    val displayName: String,
+    val badgeLabel: String,
+) {
+    YOUTUBE("YouTube Music", "YouTube"),
+    AUDIUS("Audius", "Audius"),
+    ARCHIVE("Internet Archive", "Archive");
+
+    companion object {
+        fun fromUrl(url: String): TrackProvider {
+            val lower = url.lowercase()
+            return when {
+                lower.startsWith("https://audius.co/swara-track/") -> AUDIUS
+                lower.startsWith("https://archive.org/details/") -> ARCHIVE
+                else -> YOUTUBE
+            }
+        }
+    }
+}
+
 data class SwaraTrack(
     val videoUrl: String,
     val title: String,
@@ -24,9 +45,16 @@ data class SwaraTrack(
     val thumbnailUrl: String,
     val album: String = "",
     val viewCount: Long = 0L,
+    val directStreamUrl: String? = null,
 ) {
     val videoId: String
         get() = extractVideoId(videoUrl)
+
+    val provider: TrackProvider
+        get() = TrackProvider.fromUrl(videoUrl)
+
+    val sourceBadgeLabel: String
+        get() = provider.badgeLabel
 
     companion object {
         fun extractVideoId(url: String): String {

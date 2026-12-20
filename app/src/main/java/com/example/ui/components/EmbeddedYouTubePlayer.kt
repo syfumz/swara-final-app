@@ -32,10 +32,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -50,14 +52,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.BorderStroke
 import com.example.data.network.YouTubeSessionManager
+import com.example.ui.theme.SwaraGlassBorder
 import com.example.ui.theme.SwaraGlassBorderBright
+import com.example.ui.theme.SwaraMonoFont
 import com.example.ui.theme.SwaraSheetBackground
 import com.example.ui.theme.SwaraTextPrimary
 import com.example.ui.theme.SwaraTextSecondary
@@ -171,6 +179,11 @@ class EmbeddedYouTubeController {
     fun seekTo(positionMs: Long) {
         val seconds = (positionMs.coerceAtLeast(0L)) / 1000.0
         evalJsOnAllowedHost("if (window.swaraSeek) window.swaraSeek($seconds);")
+    }
+
+    fun setVolume(volume: Float) {
+        val safeVol = volume.coerceIn(0f, 1f)
+        evalJsOnAllowedHost("if (window.swaraSetVolume) window.swaraSetVolume($safeVol);")
     }
 
     fun injectWatchHookIfAllowed(view: WebView?) {
@@ -313,7 +326,7 @@ class EmbeddedYouTubeController {
                         if (txt.indexOf("confirm you're not a bot") !== -1 || txt.indexOf("not a bot") !== -1) {
                             if (!interactionNotified) {
                                 interactionNotified = true;
-                                SwaraBridge.onNeedsInteraction("YouTube verification needed — tap Show Player.");
+                                SwaraBridge.onNeedsInteraction("YouTube needs separate bot verification. Swara login doesn't carry over to YouTube Web.");
                             }
                         } else if (txt.indexOf("Before you continue") !== -1 && txt.indexOf("Accept") !== -1) {
                             if (!interactionNotified) {
@@ -411,6 +424,15 @@ class EmbeddedYouTubeController {
                         try { v.currentTime = seconds; } catch (e) {}
                     }
                 };
+                window.swaraSetVolume = function(vol) {
+                    var v = document.querySelector('video');
+                    if (v && isFinite(vol)) {
+                        try {
+                            v.volume = Math.max(0, Math.min(1, vol));
+                            v.muted = (vol <= 0.001);
+                        } catch (e) {}
+                    }
+                };
 
                 setInterval(function() {
                     var v = document.querySelector('video');
@@ -439,6 +461,8 @@ fun EmbeddedYouTubeWebViewHost(
     controller: EmbeddedYouTubeController,
     isActive: Boolean,
     isExpanded: Boolean,
+    showConnectYouTubeBanner: Boolean = false,
+    onConnectYouTube: () -> Unit = {},
     onCollapse: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -522,6 +546,33 @@ fun EmbeddedYouTubeWebViewHost(
                                 tint = SwaraTextPrimary,
                             )
                         }
+                    }
+                }
+
+                if (showConnectYouTubeBanner) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .padding(bottom = 10.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, SwaraGlassBorderBright, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Swara login (Firebase) is separate from YouTube Web cookies. Connect YouTube once to pass bot checks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SwaraTextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassPillButton(
+                            text = "Connect YouTube",
+                            onClick = onConnectYouTube,
+                            modifier = Modifier.testTag("web_player_connect_youtube_button"),
+                        )
                     }
                 }
             }
@@ -613,10 +664,16 @@ fun EmbeddedYouTubeWebViewHost(
 @Composable
 fun YouTubeSignInDialog(
     sessionManager: YouTubeSessionManager,
+    firebaseEmail: String? = null,
+    onEmailCopied: (String) -> Unit = {},
     onSignedIn: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var statusText by remember { mutableStateOf("Sign in to Google/YouTube to reduce bot checks") }
+    val clipboard = LocalClipboardManager.current
+    var statusText by remember {
+        mutableStateOf("Masuk ke Google/YouTube sekali untuk mengurangi verifikasi bot")
+    }
+    var hasFinishedCallback by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         runCatching { CookieManager.getInstance().setAcceptCookie(true) }
@@ -634,38 +691,101 @@ fun YouTubeSignInDialog(
                 .background(SwaraSheetBackground)
                 .border(1.dp, SwaraGlassBorderBright, RoundedCornerShape(26.dp)),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Sign in to YouTube",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = SwaraTextPrimary,
-                    )
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SwaraTextSecondary,
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sign in to YouTube",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = SwaraTextPrimary,
+                        )
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SwaraTextSecondary,
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            sessionManager.refreshSessionState()
+                            onDismiss()
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("close_yt_signin_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close sign in",
+                            tint = SwaraTextPrimary,
+                        )
+                    }
                 }
 
-                IconButton(
-                    onClick = {
-                        sessionManager.refreshSessionState()
-                        onDismiss()
-                    },
-                    modifier = Modifier.minimumInteractiveComponentSize(),
+                // Clear, honest explanation + 1-tap email copy when signed in via Firebase
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White.copy(alpha = 0.06f),
+                    border = BorderStroke(1.dp, SwaraGlassBorder),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close sign in",
-                        tint = SwaraTextPrimary,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Google memisahkan token login Firebase dari cookie sesi YouTube Web, sehingga login tidak bisa otomatis disalin.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SwaraTextSecondary,
+                        )
+                        if (!firebaseEmail.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = firebaseEmail,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = SwaraMonoFont,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = SwaraTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(firebaseEmail))
+                                        onEmailCopied(firebaseEmail)
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("copy_firebase_email_yt_signin"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Salin email Firebase",
+                                        tint = SwaraTextPrimary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -696,8 +816,17 @@ fun YouTubeSignInDialog(
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
                                     val signedInNow = sessionManager.refreshSessionState()
-                                    if (signedInNow && url?.contains("music.youtube.com") == true) {
-                                        statusText = "Session verified!"
+                                    val lowerHost = url
+                                        ?.let { runCatching { Uri.parse(it).host.orEmpty() }.getOrDefault("") }
+                                        .orEmpty()
+                                        .lowercase()
+                                    val reachedYouTube = lowerHost == "music.youtube.com" ||
+                                        lowerHost == "www.youtube.com" ||
+                                        lowerHost == "m.youtube.com" ||
+                                        lowerHost == "youtube.com"
+                                    if (signedInNow && reachedYouTube && !hasFinishedCallback) {
+                                        hasFinishedCallback = true
+                                        statusText = "Sesi YouTube terverifikasi!"
                                         onSignedIn()
                                     }
                                 }
