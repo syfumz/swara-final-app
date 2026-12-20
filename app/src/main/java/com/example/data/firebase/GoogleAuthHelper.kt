@@ -15,6 +15,7 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -50,6 +51,12 @@ private fun resolveDefaultWebClientId(context: Context): String? {
         ?.takeIf { it.isNotBlank() }
 }
 
+private fun isFirebaseReady(context: Context): Boolean {
+    return runCatching {
+        FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
+    }.getOrDefault(false)
+}
+
 /**
  * Silently attempts returning-user Google Sign-In on launch using GetGoogleIdOption.
  * Exactly one option is passed per GetCredentialRequest (API 36 compatibility).
@@ -59,6 +66,7 @@ suspend fun attemptAutoSignIn(
     onSignedIn: (FirebaseUser) -> Unit,
 ) {
     val activity = context.findActivity() ?: return
+    if (!isFirebaseReady(context)) return
     val serverClientId = resolveDefaultWebClientId(context) ?: return
 
     val credentialManager = CredentialManager.create(activity)
@@ -110,10 +118,15 @@ suspend fun onGoogleSignInClicked(
         return
     }
 
+    if (!isFirebaseReady(context)) {
+        onError("Firebase configuration (google-services.json) is missing in this build.")
+        return
+    }
+
     val serverClientId = resolveDefaultWebClientId(context)
 
     if (serverClientId == null) {
-        onError("Google Sign-In configuration (google-services.json) is missing in this build.")
+        onError("Google Sign-In configuration (default_web_client_id) is missing in this build.")
         return
     }
 
@@ -166,7 +179,8 @@ private suspend fun exchangeGoogleCredentialWithFirebase(
     ) {
         val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
         val firebaseCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
-        val authResult = Firebase.auth.signInWithCredential(firebaseCredential).await()
+        val auth = runCatching { Firebase.auth }.getOrNull() ?: return null
+        val authResult = auth.signInWithCredential(firebaseCredential).await()
         return authResult.user
     }
     return null
@@ -184,6 +198,9 @@ suspend fun signOutWithCredentialClear(context: Context) {
         }.onFailure { err ->
             Log.w("Auth", "Failed to clear credential state before sign-out", err)
         }
-        Firebase.auth.signOut()
+        if (isFirebaseReady(context)) {
+            runCatching { Firebase.auth.signOut() }
+                .onFailure { err -> Log.w("Auth", "Failed to sign out of FirebaseAuth", err) }
+        }
     }
 }

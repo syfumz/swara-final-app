@@ -4,9 +4,7 @@ import android.util.Log
 import com.example.data.local.TrackEntity
 import com.example.model.PlaybackEngineMode
 import com.example.model.SwaraTrack
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -18,10 +16,13 @@ import kotlinx.coroutines.tasks.await
 
 class SwaraCloudRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth,
+    private val auth: FirebaseAuth,
 ) {
     private fun profileDoc(userId: String) =
         db.collection(USERS_COLLECTION).document(userId)
+
+    private fun counterDoc() =
+        db.collection(COUNTERS_COLLECTION).document(USERS_COUNTER_DOC)
 
     private fun tracksCol(userId: String) =
         db.collection(USERS_COLLECTION).document(userId).collection(TRACKS_COLLECTION)
@@ -70,44 +71,107 @@ class SwaraCloudRepository(
         val safePhoto = photoUrl?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_URL)
 
         return try {
-            val ref = profileDoc(userId)
-            val snapshot = ref.get().await()
-            if (snapshot.exists()) {
-                val updates = mutableMapOf<String, Any>(
-                    "displayName" to safeName,
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-                if (safePhoto != null) {
-                    updates["photoUrl"] = safePhoto
-                }
-                ref.update(updates).await()
-                val existing = snapshot.toObject(
-                    UserProfileDoc::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                )
-                Result.success(existing)
-            } else {
-                val payload = buildMap<String, Any?> {
-                    put("userId", userId)
-                    put("displayName", safeName)
-                    put("photoUrl", safePhoto)
-                    put("preferredEngineMode", defaultEngineMode.name)
-                    put("localDataMigrated", false)
-                    put("createdAt", FieldValue.serverTimestamp())
-                    put("updatedAt", FieldValue.serverTimestamp())
-                }.filterValues { it != null }
-                ref.set(payload).await()
-                Result.success(
-                    UserProfileDoc(
-                        id = userId,
-                        userId = userId,
-                        displayName = safeName,
-                        photoUrl = safePhoto,
-                        preferredEngineMode = defaultEngineMode.name,
-                        localDataMigrated = false,
+            val resultProfile = db.runTransaction { transaction ->
+                val userRef = profileDoc(userId)
+                val cRef = counterDoc()
+
+                // Firestore transactions require all reads before any writes
+                val userSnap = transaction.get(userRef)
+                val counterSnap = transaction.get(cRef)
+
+                val existingProfile = if (userSnap.exists()) {
+                    userSnap.toObject(
+                        UserProfileDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
                     )
-                )
-            }
+                } else {
+                    null
+                }
+
+                val existingNumber = existingProfile?.memberNumber
+                val existingSwaraId = existingProfile?.swaraId
+
+                if (userSnap.exists() && existingNumber != null && existingNumber >= 1 && !existingSwaraId.isNullOrBlank()) {
+                    val updates = mutableMapOf<String, Any>(
+                        "displayName" to safeName,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (safePhoto != null) {
+                        updates["photoUrl"] = safePhoto
+                    }
+                    transaction.update(userRef, updates)
+                    existingProfile.copy(
+                        displayName = safeName,
+                        photoUrl = safePhoto ?: existingProfile.photoUrl,
+                    )
+                } else {
+                    val currentCounter = counterSnap.getLong("lastNumber")?.toInt() ?: 0
+                    val nextNumber = (currentCounter + 1).coerceAtLeast(1)
+                    val assignedSwaraId = formatSwaraId(nextNumber)
+
+                    if (counterSnap.exists()) {
+                        transaction.update(
+                            cRef,
+                            mapOf(
+                                "lastNumber" to nextNumber,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    } else {
+                        transaction.set(
+                            cRef,
+                            mapOf(
+                                "lastNumber" to nextNumber,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
+
+                    if (userSnap.exists()) {
+                        val updates = mutableMapOf<String, Any>(
+                            "displayName" to safeName,
+                            "memberNumber" to nextNumber,
+                            "swaraId" to assignedSwaraId,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                        if (safePhoto != null) {
+                            updates["photoUrl"] = safePhoto
+                        }
+                        transaction.update(userRef, updates)
+                        (existingProfile ?: UserProfileDoc(id = userId, userId = userId)).copy(
+                            displayName = safeName,
+                            photoUrl = safePhoto ?: existingProfile?.photoUrl,
+                            memberNumber = nextNumber,
+                            swaraId = assignedSwaraId,
+                        )
+                    } else {
+                        val payload = buildMap<String, Any?> {
+                            put("userId", userId)
+                            put("displayName", safeName)
+                            put("photoUrl", safePhoto)
+                            put("preferredEngineMode", defaultEngineMode.name)
+                            put("localDataMigrated", false)
+                            put("memberNumber", nextNumber)
+                            put("swaraId", assignedSwaraId)
+                            put("createdAt", FieldValue.serverTimestamp())
+                            put("updatedAt", FieldValue.serverTimestamp())
+                        }.filterValues { it != null }
+                        transaction.set(userRef, payload)
+                        UserProfileDoc(
+                            id = userId,
+                            userId = userId,
+                            displayName = safeName,
+                            photoUrl = safePhoto,
+                            preferredEngineMode = defaultEngineMode.name,
+                            localDataMigrated = false,
+                            memberNumber = nextNumber,
+                            swaraId = assignedSwaraId,
+                        )
+                    }
+                }
+            }.await()
+
+            Result.success(resultProfile)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -374,6 +438,8 @@ class SwaraCloudRepository(
     )
 
     companion object {
+        private const val COUNTERS_COLLECTION = "counters"
+        private const val USERS_COUNTER_DOC = "users"
         private const val USERS_COLLECTION = "users"
         private const val TRACKS_COLLECTION = "tracks"
         private const val MAX_DISPLAY_NAME = 120

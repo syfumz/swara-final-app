@@ -31,6 +31,14 @@ service cloud.firestore {
       return ts is timestamp && ts <= request.time;
     }
 
+    function matchesSwaraIdFormat(num, swaraId) {
+      return num is int && num >= 1 && num <= 100000000 &&
+             swaraId is string &&
+             ((num < 10 && swaraId == 'SWARA-00' + string(num)) ||
+              (num >= 10 && num < 100 && swaraId == 'SWARA-0' + string(num)) ||
+              (num >= 100 && swaraId == 'SWARA-' + string(num)));
+    }
+
     function isValidUserProfile(data) {
       return data.userId is string && data.userId == request.auth.uid &&
              data.displayName is string && data.displayName.size() <= 120 &&
@@ -38,6 +46,8 @@ service cloud.firestore {
              data.preferredEngineMode is string &&
              data.preferredEngineMode in ['AUTO', 'INNERTUBE', 'NEWPIPE', 'PIPED_INVIDIOUS', 'WEB_EMBED'] &&
              data.localDataMigrated is bool &&
+             (!('memberNumber' in data) == !('swaraId' in data)) &&
+             (!('memberNumber' in data) || matchesSwaraIdFormat(data.memberNumber, data.swaraId)) &&
              isValidTimestampBound(data.createdAt) &&
              isValidTimestampBound(data.updatedAt);
     }
@@ -58,6 +68,30 @@ service cloud.firestore {
              isValidTimestampBound(data.updatedAt);
     }
 
+    match /counters/users {
+      allow get: if isSignedIn();
+      allow list, delete: if false;
+
+      allow create: if isSignedIn() &&
+                       incoming().keys().hasAll(['lastNumber', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['lastNumber', 'updatedAt']) &&
+                       incoming().lastNumber == 1 &&
+                       isValidTimestampBound(incoming().updatedAt) &&
+                       (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+                        !('memberNumber' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)) &&
+                       getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberNumber == 1;
+
+      allow update: if isSignedIn() &&
+                       incoming().keys().hasOnly(['lastNumber', 'updatedAt']) &&
+                       existing().lastNumber is int &&
+                       incoming().lastNumber is int &&
+                       incoming().lastNumber == existing().lastNumber + 1 &&
+                       isValidTimestampBound(incoming().updatedAt) &&
+                       (!exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+                        !('memberNumber' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)) &&
+                       getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberNumber == incoming().lastNumber;
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -70,18 +104,27 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'displayName', 'photoUrl', 'preferredEngineMode',
-                         'localDataMigrated', 'createdAt', 'updatedAt'
+                         'localDataMigrated', 'memberNumber', 'swaraId',
+                         'createdAt', 'updatedAt'
                        ]) &&
-                       isValidUserProfile(incoming());
+                       isValidUserProfile(incoming()) &&
+                       (!('memberNumber' in incoming()) ||
+                        getAfter(/databases/$(database)/documents/counters/users).data.lastNumber == incoming().memberNumber);
 
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
                        isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
+                       (('memberNumber' in existing() &&
+                         incoming().memberNumber == existing().memberNumber &&
+                         incoming().swaraId == existing().swaraId) ||
+                        (!('memberNumber' in existing()) &&
+                         (!('memberNumber' in incoming()) ||
+                          getAfter(/databases/$(database)/documents/counters/users).data.lastNumber == incoming().memberNumber))) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'displayName', 'photoUrl', 'preferredEngineMode',
-                         'localDataMigrated', 'updatedAt'
+                         'localDataMigrated', 'memberNumber', 'swaraId', 'updatedAt'
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);

@@ -23,4 +23,10 @@
     <string name="account_yt_connected">Connected</string>
     <string name="account_yt_optional">Optional</string>
     <string name="account_sign_out_google">Sign out</string>
+    <string name="nav_profile">Profile</string>
+    <string name="profile_guest_title">Guest mode</string>
+    <string name="profile_guest_subtitle">Sign in with Google to get your Swara Member ID and sync favorites &amp; history.</string>
+    <string name="profile_member_id_label">SWARA MEMBER ID</string>
+    <string name="profile_copy_id">Copy Member ID</string>
+    <string name="profile_engine_title">Playback engine</string>
 </resources>

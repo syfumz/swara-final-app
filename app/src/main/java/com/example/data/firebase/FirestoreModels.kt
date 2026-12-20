@@ -18,6 +18,8 @@ data class UserProfileDoc(
     val photoUrl: String? = null,
     val preferredEngineMode: String = PlaybackEngineMode.AUTO.name,
     val localDataMigrated: Boolean = false,
+    val memberNumber: Int? = null,
+    val swaraId: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
@@ -25,6 +27,11 @@ data class UserProfileDoc(
         return runCatching { PlaybackEngineMode.valueOf(preferredEngineMode) }
             .getOrDefault(PlaybackEngineMode.AUTO)
     }
+}
+
+fun formatSwaraId(memberNumber: Int): String {
+    val safeNumber = memberNumber.coerceAtLeast(1)
+    return "SWARA-${safeNumber.toString().padStart(3, '0')}"
 }
 
 @Keep

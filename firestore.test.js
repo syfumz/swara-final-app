@@ -201,3 +201,96 @@ test("Cross-user read, list, write, and delete are strictly denied", async () =>
   );
   await assertFails(aliceDb.collection("users").doc(BOB_UID).collection("tracks").doc("bobTrack1").delete());
 });
+
+test("Atomic counter assigns SWARA-001 then SWARA-002 and rejects tampering or re-assignment", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // First user creates counter=1 and profile SWARA-001 in one atomic transaction
+  await assertSucceeds(
+    aliceDb.runTransaction(async (tx) => {
+      const counterRef = aliceDb.collection("counters").doc("users");
+      const userRef = aliceDb.collection("users").doc(ALICE_UID);
+      tx.set(counterRef, { lastNumber: 1, updatedAt: now });
+      tx.set(userRef, {
+        ...validProfile(ALICE_UID, now),
+        memberNumber: 1,
+        swaraId: "SWARA-001",
+      });
+    })
+  );
+
+  // Second user increments counter=2 and gets SWARA-002
+  await assertSucceeds(
+    bobDb.runTransaction(async (tx) => {
+      const counterRef = bobDb.collection("counters").doc("users");
+      const userRef = bobDb.collection("users").doc(BOB_UID);
+      const snap = await tx.get(counterRef);
+      const next = snap.data().lastNumber + 1;
+      tx.update(counterRef, { lastNumber: next, updatedAt: now });
+      tx.set(userRef, {
+        ...validProfile(BOB_UID, now),
+        memberNumber: next,
+        swaraId: "SWARA-002",
+      });
+    })
+  );
+
+  // Reject skipping counter numbers
+  const charlieDb = testEnv.authenticatedContext("charlie_789").firestore();
+  await assertFails(
+    charlieDb.runTransaction(async (tx) => {
+      const counterRef = charlieDb.collection("counters").doc("users");
+      const userRef = charlieDb.collection("users").doc("charlie_789");
+      tx.update(counterRef, { lastNumber: 99, updatedAt: now });
+      tx.set(userRef, {
+        ...validProfile("charlie_789", now),
+        memberNumber: 99,
+        swaraId: "SWARA-099",
+      });
+    })
+  );
+
+  // Reject mismatched swaraId format
+  await assertFails(
+    charlieDb.runTransaction(async (tx) => {
+      const counterRef = charlieDb.collection("counters").doc("users");
+      const userRef = charlieDb.collection("users").doc("charlie_789");
+      tx.update(counterRef, { lastNumber: 3, updatedAt: now });
+      tx.set(userRef, {
+        ...validProfile("charlie_789", now),
+        memberNumber: 3,
+        swaraId: "SWARA-001",
+      });
+    })
+  );
+
+  // Reject mutating assigned swaraId / memberNumber
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      memberNumber: 2,
+      swaraId: "SWARA-002",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject Alice incrementing counter a second time
+  await assertFails(
+    aliceDb.runTransaction(async (tx) => {
+      const counterRef = aliceDb.collection("counters").doc("users");
+      const userRef = aliceDb.collection("users").doc(ALICE_UID);
+      tx.update(counterRef, { lastNumber: 3, updatedAt: now });
+      tx.update(userRef, {
+        memberNumber: 3,
+        swaraId: "SWARA-003",
+        updatedAt: now,
+      });
+    })
+  );
+
+  // Reject direct counter deletion or list
+  await assertFails(aliceDb.collection("counters").get());
+  await assertFails(aliceDb.collection("counters").doc("users").delete());
+});
+

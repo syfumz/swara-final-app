@@ -24,7 +24,12 @@ class YouTubeSessionManager(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _isSignedIn = MutableStateFlow(checkSignedInInternal())
+    @Volatile
+    private var cookieEngineTouched: Boolean = prefs.getBoolean(KEY_YT_SESSION_ACTIVE, false)
+
+    private val _isSignedIn = MutableStateFlow(
+        if (cookieEngineTouched) checkSignedInInternal() else false
+    )
     val isSignedIn: StateFlow<Boolean> = _isSignedIn.asStateFlow()
 
     private val _engineMode = MutableStateFlow(loadEngineMode())
@@ -63,6 +68,7 @@ class YouTubeSessionManager(context: Context) {
     }
 
     fun getYouTubeCookies(): String {
+        if (!cookieEngineTouched) return ""
         return runCatching {
             val manager = CookieManager.getInstance()
             val ytCookies = manager.getCookie("https://www.youtube.com").orEmpty()
@@ -72,9 +78,11 @@ class YouTubeSessionManager(context: Context) {
     }
 
     fun refreshSessionState(): Boolean {
+        cookieEngineTouched = true
         val signedIn = checkSignedInInternal()
         val wasSignedIn = _isSignedIn.value
         _isSignedIn.value = signedIn
+        prefs.edit().putBoolean(KEY_YT_SESSION_ACTIVE, signedIn).apply()
         if (signedIn) {
             runCatching { CookieManager.getInstance().flush() }
             if (!wasSignedIn) {
@@ -85,17 +93,21 @@ class YouTubeSessionManager(context: Context) {
     }
 
     fun signOut() {
-        runCatching {
-            val manager = CookieManager.getInstance()
-            manager.removeAllCookies(null)
-            manager.flush()
+        if (cookieEngineTouched) {
+            runCatching {
+                val manager = CookieManager.getInstance()
+                manager.removeAllCookies(null)
+                manager.flush()
+            }
         }
+        cookieEngineTouched = false
         cachedVisitorData = null
         visitorDataFetchedAt = 0L
         clearDirectExtractionBlock()
         prefs.edit()
             .remove(KEY_VISITOR_DATA)
             .remove(KEY_VISITOR_TIME)
+            .putBoolean(KEY_YT_SESSION_ACTIVE, false)
             .apply()
         _isSignedIn.value = false
     }
@@ -222,6 +234,7 @@ class YouTubeSessionManager(context: Context) {
         private const val KEY_ENGINE_MODE = "playback_engine_mode"
         private const val KEY_VISITOR_DATA = "yt_visitor_data"
         private const val KEY_VISITOR_TIME = "yt_visitor_time"
+        private const val KEY_YT_SESSION_ACTIVE = "yt_session_active"
         private const val VISITOR_TTL_MS = 6 * 60 * 60 * 1000L // 6 hours
         private const val BOT_BLOCK_TTL_MS = 10 * 60 * 1000L // 10 minutes fast-path
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()

@@ -23,10 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
@@ -226,7 +228,7 @@ fun FloatingMiniPlayerAndNav(
                     unselectedIcon = Icons.Outlined.Home,
                     onClick = { onSelectTab(SwaraTab.HOME) },
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(if (activeTab == SwaraTab.HOME) 1.35f else 0.9f)
                         .testTag("nav_home"),
                 )
                 NavPillItem(
@@ -236,7 +238,7 @@ fun FloatingMiniPlayerAndNav(
                     unselectedIcon = Icons.Outlined.Search,
                     onClick = { onSelectTab(SwaraTab.SEARCH) },
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(if (activeTab == SwaraTab.SEARCH) 1.35f else 0.9f)
                         .testTag("nav_search"),
                 )
                 NavPillItem(
@@ -246,8 +248,18 @@ fun FloatingMiniPlayerAndNav(
                     unselectedIcon = Icons.Outlined.LibraryMusic,
                     onClick = { onSelectTab(SwaraTab.LIBRARY) },
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(if (activeTab == SwaraTab.LIBRARY) 1.35f else 0.9f)
                         .testTag("nav_library"),
+                )
+                NavPillItem(
+                    label = "Profile",
+                    selected = activeTab == SwaraTab.PROFILE,
+                    selectedIcon = Icons.Rounded.Person,
+                    unselectedIcon = Icons.Outlined.Person,
+                    onClick = { onSelectTab(SwaraTab.PROFILE) },
+                    modifier = Modifier
+                        .weight(if (activeTab == SwaraTab.PROFILE) 1.35f else 0.9f)
+                        .testTag("nav_profile"),
                 )
             }
         }
@@ -278,12 +290,12 @@ private fun NavPillItem(
                 }
             }
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 12.dp),
+            .padding(vertical = 10.dp, horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(
                 imageVector = if (selected) selectedIcon else unselectedIcon,
@@ -294,9 +306,10 @@ private fun NavPillItem(
             if (selected) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = SwaraTextPrimary,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

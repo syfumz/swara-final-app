@@ -24,9 +24,14 @@ import com.example.service.StreamPlaybackHeaders
 import com.example.service.SwaraPlaybackService
 import com.example.ui.components.EmbeddedYouTubeController
 import com.example.ui.components.EmbeddedYouTubeListener
+import android.content.Context
+import com.example.data.firebase.signOutWithCredentialClear
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +39,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -41,7 +48,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class SwaraTab {
-    HOME, SEARCH, LIBRARY
+    HOME, SEARCH, LIBRARY, PROFILE
 }
 
 sealed interface LyricsUiState {
@@ -86,13 +93,18 @@ data class PlayerUiState(
     val playbackError: String? = null,
     val isSyncingCloud: Boolean = false,
     val syncError: String? = null,
+    val signedInUserId: String? = null,
+    val userDisplayName: String? = null,
+    val userEmail: String? = null,
+    val userPhotoUrl: String? = null,
+    val swaraId: String? = null,
+    val isGoogleSignInLoading: Boolean = false,
+    val authError: String? = null,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PlayerViewModel(
     private val app: SwaraApplication,
-    private val currentUserId: String,
-    private val userDisplayName: String,
-    private val userPhotoUrl: String?,
 ) : ViewModel() {
 
     val sessionManager = app.sessionManager
@@ -100,56 +112,95 @@ class PlayerViewModel(
     private val lyricsRepository = app.lyricsRepository
     private val localRepository = app.localRepository
     private val cloudRepository = app.cloudRepository
+    private val auth: FirebaseAuth? = app.firebaseAuth
 
     val embeddedController = EmbeddedYouTubeController()
+
+    private val _currentUserId = MutableStateFlow(auth?.currentUser?.uid)
 
     private val _uiState = MutableStateFlow(
         PlayerUiState(
             engineMode = sessionManager.engineMode.value,
             isYouTubeSignedIn = sessionManager.isSignedIn.value,
+            signedInUserId = auth?.currentUser?.uid,
+            userDisplayName = resolveDisplayName(auth?.currentUser),
+            userEmail = auth?.currentUser?.email,
+            userPhotoUrl = auth?.currentUser?.photoUrl?.toString(),
         )
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
-    private val cloudTracks: StateFlow<List<TrackActivityDoc>> = cloudRepository
-        .observeTracks(currentUserId)
-        .catch { err ->
-            val realError = unwrapFirestoreCancellation(err)
-            val msg = handleFirestoreError(realError, OperationType.LIST, "users/$currentUserId/tracks")
-            _uiState.update { it.copy(syncError = msg) }
-            emit(emptyList())
+    private val cloudTracks: StateFlow<List<TrackActivityDoc>> = _currentUserId
+        .flatMapLatest { uid ->
+            val repo = cloudRepository
+            if (uid == null || repo == null) {
+                flowOf(emptyList())
+            } else {
+                repo
+                    .observeTracks(uid)
+                    .catch { err ->
+                        val realError = unwrapFirestoreCancellation(err)
+                        val msg = handleFirestoreError(realError, OperationType.LIST, "users/$uid/tracks")
+                        _uiState.update { it.copy(syncError = msg) }
+                        emit(emptyList())
+                    }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val recentlyPlayed: StateFlow<List<SwaraTrack>> = cloudTracks
-        .map { list ->
-            list.filter { it.lastPlayedAt > 0L }
-                .sortedByDescending { it.lastPlayedAt }
-                .take(20)
-                .map { it.toDomain() }
+    val recentlyPlayed: StateFlow<List<SwaraTrack>> = _currentUserId
+        .flatMapLatest { uid ->
+            if (uid == null) {
+                localRepository.recentlyPlayed
+            } else {
+                cloudTracks.map { list ->
+                    list.filter { it.lastPlayedAt > 0L }
+                        .sortedByDescending { it.lastPlayedAt }
+                        .take(20)
+                        .map { it.toDomain() }
+                }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val mostPlayed: StateFlow<List<SwaraTrack>> = cloudTracks
-        .map { list ->
-            list.filter { it.playCount > 0 }
-                .sortedWith(compareByDescending<TrackActivityDoc> { it.playCount }.thenByDescending { it.lastPlayedAt })
-                .take(20)
-                .map { it.toDomain() }
+    val mostPlayed: StateFlow<List<SwaraTrack>> = _currentUserId
+        .flatMapLatest { uid ->
+            if (uid == null) {
+                localRepository.mostPlayed
+            } else {
+                cloudTracks.map { list ->
+                    list.filter { it.playCount > 0 }
+                        .sortedWith(compareByDescending<TrackActivityDoc> { it.playCount }.thenByDescending { it.lastPlayedAt })
+                        .take(20)
+                        .map { it.toDomain() }
+                }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val likedTracks: StateFlow<List<SwaraTrack>> = cloudTracks
-        .map { list ->
-            list.filter { it.liked }
-                .sortedByDescending { it.lastPlayedAt }
-                .map { it.toDomain() }
+    val likedTracks: StateFlow<List<SwaraTrack>> = _currentUserId
+        .flatMapLatest { uid ->
+            if (uid == null) {
+                localRepository.likedTracks
+            } else {
+                cloudTracks.map { list ->
+                    list.filter { it.liked }
+                        .sortedByDescending { it.lastPlayedAt }
+                        .map { it.toDomain() }
+                }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val likedVideoUrls: StateFlow<Set<String>> = cloudTracks
-        .map { list ->
-            list.filter { it.liked }.mapTo(mutableSetOf()) { it.videoUrl }
+    val likedVideoUrls: StateFlow<Set<String>> = _currentUserId
+        .flatMapLatest { uid ->
+            if (uid == null) {
+                localRepository.likedVideoUrls
+            } else {
+                cloudTracks.map { list ->
+                    list.filter { it.liked }.mapTo(mutableSetOf()) { it.videoUrl }
+                }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
@@ -162,6 +213,7 @@ class PlayerViewModel(
     private var bannerJob: Job? = null
     private var profileJob: Job? = null
     private var cloudSyncJob: Job? = null
+    private var lastHandledUid: String? = null
     private var lastLocalEngineChangeMs: Long = 0L
     private var attemptedDirectEngines = mutableSetOf<PlaybackEngineMode>()
 
@@ -287,13 +339,66 @@ class PlayerViewModel(
         }
     }
 
+    private val authStateListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        handleAuthStateChanged(firebaseAuth.currentUser)
+    }
+
     init {
         embeddedController.listener = embeddedListener
         observeSessionState()
-        observeCloudProfile()
-        bootstrapProfileAndMigrate()
+        auth?.addAuthStateListener(authStateListener)
+        handleAuthStateChanged(auth?.currentUser)
         connectToMediaService()
         loadInitialDiscovery()
+    }
+
+    private fun resolveDisplayName(user: FirebaseUser?): String? {
+        if (user == null) return null
+        return user.displayName
+            ?.takeIf { it.isNotBlank() }
+            ?: user.email?.substringBefore("@")
+            ?: "Swara Listener"
+    }
+
+    private fun handleAuthStateChanged(user: FirebaseUser?) {
+        val newUid = user?.uid
+        _currentUserId.value = newUid
+
+        if (user == null || newUid == null) {
+            profileJob?.cancel()
+            cloudSyncJob?.cancel()
+            lastHandledUid = null
+            _uiState.update {
+                it.copy(
+                    signedInUserId = null,
+                    userDisplayName = null,
+                    userEmail = null,
+                    userPhotoUrl = null,
+                    swaraId = null,
+                    isSyncingCloud = false,
+                    syncError = null,
+                )
+            }
+            return
+        }
+
+        val displayName = resolveDisplayName(user) ?: "Swara Listener"
+        val photoUrl = user.photoUrl?.toString()
+        _uiState.update {
+            it.copy(
+                signedInUserId = newUid,
+                userDisplayName = displayName,
+                userEmail = user.email,
+                userPhotoUrl = photoUrl,
+                authError = null,
+            )
+        }
+
+        if (lastHandledUid != newUid) {
+            lastHandledUid = newUid
+            observeCloudProfile(newUid)
+            bootstrapProfileAndMigrate(newUid, displayName, photoUrl)
+        }
     }
 
     private fun unwrapFirestoreCancellation(err: Throwable): Throwable {
@@ -307,18 +412,24 @@ class PlayerViewModel(
         return err
     }
 
-    private fun observeCloudProfile() {
+    private fun observeCloudProfile(userId: String) {
+        val repo = cloudRepository ?: return
         profileJob?.cancel()
         profileJob = viewModelScope.launch {
-            cloudRepository.observeProfile(currentUserId)
+            repo.observeProfile(userId)
                 .catch { err ->
                     val realError = unwrapFirestoreCancellation(err)
-                    val msg = handleFirestoreError(realError, OperationType.GET, "users/$currentUserId")
+                    val msg = handleFirestoreError(realError, OperationType.GET, "users/$userId")
                     _uiState.update { it.copy(syncError = msg) }
                 }
                 .collect { profile ->
                     if (profile == null) return@collect
-                    _uiState.update { it.copy(syncError = null) }
+                    _uiState.update {
+                        it.copy(
+                            syncError = null,
+                            swaraId = profile.swaraId?.takeIf { id -> id.isNotBlank() } ?: it.swaraId,
+                        )
+                    }
                     val remoteMode = profile.resolveEngineMode()
                     val recentlyChangedLocally = (System.currentTimeMillis() - lastLocalEngineChangeMs) < 2500L
                     if (!recentlyChangedLocally && remoteMode != sessionManager.engineMode.value) {
@@ -328,25 +439,36 @@ class PlayerViewModel(
         }
     }
 
-    private fun bootstrapProfileAndMigrate() {
+    private fun bootstrapProfileAndMigrate(
+        userId: String,
+        displayName: String,
+        photoUrl: String?,
+    ) {
+        val repo = cloudRepository ?: return
         cloudSyncJob?.cancel()
         cloudSyncJob = viewModelScope.launch {
             _uiState.update { it.copy(isSyncingCloud = true, syncError = null) }
-            val profileResult = cloudRepository.ensureUserProfile(
-                userId = currentUserId,
-                displayName = userDisplayName,
-                photoUrl = userPhotoUrl,
+            val profileResult = repo.ensureUserProfile(
+                userId = userId,
+                displayName = displayName,
+                photoUrl = photoUrl,
                 defaultEngineMode = sessionManager.engineMode.value,
             )
             profileResult
                 .onSuccess { profile ->
+                    if (!profile?.swaraId.isNullOrBlank()) {
+                        _uiState.update { it.copy(swaraId = profile?.swaraId) }
+                    }
                     if (profile != null && !profile.localDataMigrated) {
                         val localTracks = localRepository.getAllTracksSnapshot()
-                        cloudRepository.mergeLocalTracks(currentUserId, localTracks)
+                        repo.mergeLocalTracks(userId, localTracks)
                             .onSuccess { mergedCount ->
-                                cloudRepository.markLocalMigrated(currentUserId)
+                                repo.markLocalMigrated(userId)
+                                val idNote = profile.swaraId?.let { " • ID: $it" }.orEmpty()
                                 if (mergedCount > 0) {
-                                    showTransientBanner("Synced $mergedCount saved tracks to cloud")
+                                    showTransientBanner("Synced $mergedCount local tracks$idNote")
+                                } else if (idNote.isNotBlank()) {
+                                    showTransientBanner("Signed in$idNote")
                                 }
                             }
                             .onFailure { err ->
@@ -560,10 +682,14 @@ class PlayerViewModel(
 
         viewModelScope.launch {
             localRepository.recordPlay(track)
-            cloudRepository.recordPlay(currentUserId, track)
-                .onFailure { err ->
-                    _uiState.update { it.copy(syncError = err.message) }
-                }
+            val uid = _currentUserId.value
+            val repo = cloudRepository
+            if (uid != null && repo != null) {
+                repo.recordPlay(uid, track)
+                    .onFailure { err ->
+                        _uiState.update { it.copy(syncError = err.message) }
+                    }
+            }
         }
 
         fetchLyricsForTrack(track)
@@ -707,19 +833,29 @@ class PlayerViewModel(
             sessionManager.clearDirectExtractionBlock()
         }
         _uiState.update { it.copy(engineMode = mode, playbackError = null) }
-        viewModelScope.launch {
-            cloudRepository.updateEngineMode(
-                userId = currentUserId,
-                mode = mode,
-                displayNameFallback = userDisplayName,
-                photoUrlFallback = userPhotoUrl,
-            ).onFailure { err ->
-                _uiState.update { it.copy(syncError = err.message) }
+        val uid = _currentUserId.value
+        val repo = cloudRepository
+        if (uid != null && repo != null) {
+            val displayName = _uiState.value.userDisplayName ?: "Swara Listener"
+            val photoUrl = _uiState.value.userPhotoUrl
+            viewModelScope.launch {
+                repo.updateEngineMode(
+                    userId = uid,
+                    mode = mode,
+                    displayNameFallback = displayName,
+                    photoUrlFallback = photoUrl,
+                ).onFailure { err ->
+                    _uiState.update { it.copy(syncError = err.message) }
+                }
             }
         }
-        val currentTrack = _uiState.value.currentTrack ?: return
-        showTransientBanner("Switching to ${mode.shortLabel}...")
-        playTrack(currentTrack, _uiState.value.queue, overrideMode = mode)
+        val currentTrack = _uiState.value.currentTrack
+        if (currentTrack != null) {
+            showTransientBanner("Switching to ${mode.shortLabel}...")
+            playTrack(currentTrack, _uiState.value.queue, overrideMode = mode)
+        } else {
+            showTransientBanner("Playback engine: ${mode.shortLabel}")
+        }
     }
 
     fun openWebPlayerSheet() {
@@ -832,10 +968,14 @@ class PlayerViewModel(
     fun toggleLike(track: SwaraTrack) {
         viewModelScope.launch {
             localRepository.toggleLike(track)
-            cloudRepository.toggleLike(currentUserId, track)
-                .onFailure { err ->
-                    _uiState.update { it.copy(syncError = err.message) }
-                }
+            val uid = _currentUserId.value
+            val repo = cloudRepository
+            if (uid != null && repo != null) {
+                repo.toggleLike(uid, track)
+                    .onFailure { err ->
+                        _uiState.update { it.copy(syncError = err.message) }
+                    }
+            }
         }
     }
 
@@ -906,7 +1046,34 @@ class PlayerViewModel(
         _uiState.update { it.copy(syncError = null) }
     }
 
-    fun prepareForSignOut() {
+    fun setGoogleSignInLoading(loading: Boolean) {
+        _uiState.update { it.copy(isGoogleSignInLoading = loading) }
+    }
+
+    fun setAuthError(message: String?) {
+        _uiState.update { it.copy(authError = message) }
+    }
+
+    fun onGoogleSignedIn(user: FirebaseUser) {
+        handleAuthStateChanged(user)
+    }
+
+    fun onSwaraIdCopied(swaraId: String) {
+        showTransientBanner("Copied $swaraId")
+    }
+
+    fun signOutGoogle(context: Context) {
+        profileJob?.cancel()
+        cloudSyncJob?.cancel()
+        lastHandledUid = null
+        viewModelScope.launch {
+            signOutWithCredentialClear(context)
+            showTransientBanner("Signed out • Local mode active")
+        }
+    }
+
+    override fun onCleared() {
+        auth?.removeAuthStateListener(authStateListener)
         profileJob?.cancel()
         cloudSyncJob?.cancel()
         progressJob?.cancel()
@@ -914,13 +1081,6 @@ class PlayerViewModel(
         lyricsJob?.cancel()
         searchJob?.cancel()
         bannerJob?.cancel()
-        embeddedController.stop()
-        mediaController?.pause()
-        mediaController?.stop()
-    }
-
-    override fun onCleared() {
-        prepareForSignOut()
         embeddedController.listener = null
         embeddedController.detach()
         mediaController?.removeListener(playerListener)

@@ -27,18 +27,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,7 +51,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -480,7 +474,7 @@ fun SearchScreen(
                 Spacer(modifier = Modifier.height(28.dp))
                 EmptyOrErrorCard(
                     title = "Stream high-quality Opus audio",
-                    subtitle = "Type any song, artist, or YouTube track above. Your history and favorites sync automatically.",
+                    subtitle = "Type any song, artist, or YouTube track above. Sign in anytime in Profile to sync your library.",
                     icon = Icons.Rounded.Headphones,
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )
@@ -509,14 +503,6 @@ fun LibraryScreen(
     onPlayTrack: (SwaraTrack, List<SwaraTrack>) -> Unit,
     onToggleLike: (SwaraTrack) -> Unit,
     bottomInsetPadding: Int,
-    userName: String = "Swara Listener",
-    userEmail: String? = null,
-    userPhotoUrl: String? = null,
-    isYouTubeSignedIn: Boolean = false,
-    isSyncingCloud: Boolean = false,
-    onOpenYouTubeSignIn: () -> Unit = {},
-    onSignOutYouTube: () -> Unit = {},
-    onSignOutGoogle: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     BindLiquidGlassScroll(listState)
@@ -536,21 +522,6 @@ fun LibraryScreen(
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                 color = SwaraTextPrimary,
                 modifier = Modifier.padding(horizontal = 20.dp),
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-        }
-
-        item {
-            AccountSyncCard(
-                userName = userName,
-                userEmail = userEmail,
-                userPhotoUrl = userPhotoUrl,
-                isYouTubeSignedIn = isYouTubeSignedIn,
-                isSyncingCloud = isSyncingCloud,
-                onOpenYouTubeSignIn = onOpenYouTubeSignIn,
-                onSignOutYouTube = onSignOutYouTube,
-                onSignOutGoogle = onSignOutGoogle,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
             Spacer(modifier = Modifier.height(14.dp))
         }
@@ -738,144 +709,6 @@ private fun EmptyOrErrorCard(
                 GlassPillButton(
                     text = actionLabel,
                     onClick = onAction,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AccountSyncCard(
-    userName: String,
-    userEmail: String?,
-    userPhotoUrl: String?,
-    isYouTubeSignedIn: Boolean,
-    isSyncingCloud: Boolean,
-    onOpenYouTubeSignIn: () -> Unit,
-    onSignOutYouTube: () -> Unit,
-    onSignOutGoogle: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LiquidGlassCard(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        backgroundColor = SwaraGlassSurface,
-        borderColor = SwaraGlassBorderBright,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (!userPhotoUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = userPhotoUrl,
-                        contentDescription = userName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AccountCircle,
-                            contentDescription = null,
-                            tint = SwaraTextPrimary,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = userName.ifBlank { "Swara Listener" },
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = SwaraTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!userEmail.isNullOrBlank()) {
-                        Text(
-                            text = userEmail,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SwaraTextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isSyncingCloud) Icons.Rounded.CloudSync else Icons.Rounded.CloudDone,
-                            contentDescription = null,
-                            tint = SwaraTextPrimary.copy(alpha = 0.80f),
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = stringResource(
-                                if (isSyncingCloud) R.string.account_syncing else R.string.account_synced
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SwaraTextSecondary,
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlassPillButton(
-                    text = if (isYouTubeSignedIn) "YouTube connected" else "Connect YouTube",
-                    onClick = {
-                        if (isYouTubeSignedIn) onSignOutYouTube() else onOpenYouTubeSignIn()
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            tint = if (isYouTubeSignedIn) Color(0xFF4ADE80) else SwaraTextPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("library_yt_session_button"),
-                )
-                GlassPillButton(
-                    text = stringResource(R.string.account_sign_out_google),
-                    onClick = onSignOutGoogle,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Logout,
-                            contentDescription = null,
-                            tint = SwaraTextPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    modifier = Modifier.testTag("sign_out_google_button"),
                 )
             }
         }

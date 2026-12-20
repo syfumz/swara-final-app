@@ -32,8 +32,7 @@ fun handleFirestoreError(
     operationType: OperationType,
     path: String,
 ): String {
-    val auth = Firebase.auth
-    val user = auth.currentUser
+    val user = runCatching { Firebase.auth.currentUser }.getOrNull()
     val code = (exception as? FirebaseFirestoreException)?.code?.name ?: "UNKNOWN"
 
     val providerInfo = JSONArray().apply {

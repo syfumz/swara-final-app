@@ -26,6 +26,14 @@
           "type": "boolean",
           "description": "Whether pre-existing local Room data has been merged to Firestore."
         },
+        "memberNumber": {
+          "type": "integer",
+          "description": "Immutable sequential global member number starting at 1."
+        },
+        "swaraId": {
+          "type": "string",
+          "description": "Immutable formatted Swara Member ID (e.g. SWARA-001, SWARA-002)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -45,6 +53,23 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserCounter": {
+      "title": "UserCounter",
+      "description": "Global atomic sequence counter assigning SWARA-XXX member IDs.",
+      "type": "object",
+      "properties": {
+        "lastNumber": {
+          "type": "integer",
+          "description": "Most recently assigned sequential member number."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last increment."
+        }
+      },
+      "required": ["lastNumber", "updatedAt"]
     },
     "TrackActivity": {
       "title": "TrackActivity",
@@ -124,9 +149,13 @@
     }
   },
   "firestore": {
+    "/counters/users": {
+      "schema": { "$ref": "UserCounter" },
+      "description": "Atomic counter assigning sequential SWARA-XXX member IDs."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "UserProfile" },
-      "description": "Stores each authenticated user's profile and synced playback preferences."
+      "description": "Stores each authenticated user's profile, Swara Member ID, and synced playback preferences."
     },
     "/users/{userId}/tracks/{trackId}": {
       "schema": { "$ref": "TrackActivity" },
