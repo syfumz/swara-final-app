@@ -1,0 +1,136 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and synced Swara playback settings.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the document path."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Google account display name shown in Library."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional Google account avatar HTTPS URL."
+        },
+        "preferredEngineMode": {
+          "type": "string",
+          "enum": ["AUTO", "INNERTUBE", "NEWPIPE", "PIPED_INVIDIOUS", "WEB_EMBED"],
+          "description": "Synced PlaybackEngineMode preference."
+        },
+        "localDataMigrated": {
+          "type": "boolean",
+          "description": "Whether pre-existing local Room data has been merged to Firestore."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "preferredEngineMode",
+        "localDataMigrated",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrackActivity": {
+      "title": "TrackActivity",
+      "description": "Per-user track play count, last played timestamp, and favorite status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "videoUrl": {
+          "type": "string",
+          "description": "Canonical YouTube watch URL."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Channel or artist name."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Track duration in seconds."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Artwork thumbnail URL."
+        },
+        "album": {
+          "type": "string",
+          "description": "Optional album name."
+        },
+        "viewCount": {
+          "type": "integer",
+          "description": "Optional YouTube view count."
+        },
+        "liked": {
+          "type": "boolean",
+          "description": "Whether the track is favorited by this user."
+        },
+        "playCount": {
+          "type": "integer",
+          "description": "Total play count recorded for this user."
+        },
+        "lastPlayedAt": {
+          "type": "integer",
+          "description": "Last played epoch milliseconds for sorting recently played."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "videoUrl",
+        "title",
+        "artist",
+        "durationSeconds",
+        "thumbnailUrl",
+        "album",
+        "viewCount",
+        "liked",
+        "playCount",
+        "lastPlayedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Stores each authenticated user's profile and synced playback preferences."
+    },
+    "/users/{userId}/tracks/{trackId}": {
+      "schema": { "$ref": "TrackActivity" },
+      "description": "Stores each authenticated user's playback history, play counts, and favorite tracks."
+    }
+  }
+}

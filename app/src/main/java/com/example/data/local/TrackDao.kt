@@ -23,6 +23,9 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE videoUrl = :videoUrl LIMIT 1")
     suspend fun getByUrl(videoUrl: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks")
+    suspend fun getAllTracks(): List<TrackEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: TrackEntity)
 }

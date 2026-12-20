@@ -30,8 +30,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,6 +46,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.firebase.signOutWithCredentialClear
 import com.example.model.ActivePlayerKind
 import com.example.ui.components.EmbeddedYouTubeWebViewHost
 import com.example.ui.components.FloatingMiniPlayerAndNav
@@ -47,7 +56,7 @@ import com.example.ui.components.LocalLiquidGlassBackdrop
 import com.example.ui.components.YouTubeSignInDialog
 import com.example.ui.components.liquidGlassBackdropSource
 import com.example.ui.components.rememberLiquidGlassBackdropState
-import kotlinx.coroutines.delay
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingScreen
@@ -60,6 +69,12 @@ import com.example.ui.theme.SwaraTextPrimary
 import com.example.ui.theme.SwaraTheme
 import com.example.ui.viewmodel.PlayerViewModel
 import com.example.ui.viewmodel.SwaraTab
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,10 +92,58 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun SwaraRootApp(
-    viewModel: PlayerViewModel = viewModel(),
+fun SwaraRootApp() {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose {
+            Firebase.auth.removeAuthStateListener(listener)
+        }
+    }
+
+    val activeUser = currentUser
+    if (activeUser == null) {
+        AuthScreen(
+            onSignedIn = { user -> currentUser = user },
+        )
+    } else {
+        key(activeUser.uid) {
+            SwaraAuthenticatedApp(user = activeUser)
+        }
+    }
+}
+
+@Composable
+private fun SwaraAuthenticatedApp(
+    user: FirebaseUser,
 ) {
     val context = LocalContext.current
+    val app = context.applicationContext as SwaraApplication
+    val scope = rememberCoroutineScope()
+    val displayName = user.displayName
+        ?.takeIf { it.isNotBlank() }
+        ?: user.email?.substringBefore("@")
+        ?: "Swara Listener"
+    val photoUrl = user.photoUrl?.toString()
+
+    val viewModel: PlayerViewModel = viewModel(
+        key = user.uid,
+        factory = viewModelFactory {
+            initializer {
+                PlayerViewModel(
+                    app = app,
+                    currentUserId = user.uid,
+                    userDisplayName = displayName,
+                    userPhotoUrl = photoUrl,
+                )
+            }
+        },
+    )
+
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val recentlyPlayed by viewModel.recentlyPlayed.collectAsStateWithLifecycle()
     val mostPlayed by viewModel.mostPlayed.collectAsStateWithLifecycle()
@@ -183,6 +246,19 @@ fun SwaraRootApp(
                             onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
                             onToggleLike = viewModel::toggleLike,
                             bottomInsetPadding = bottomContentPadding,
+                            userName = displayName,
+                            userEmail = user.email,
+                            userPhotoUrl = photoUrl,
+                            isYouTubeSignedIn = uiState.isYouTubeSignedIn,
+                            isSyncingCloud = uiState.isSyncingCloud,
+                            onOpenYouTubeSignIn = viewModel::openSignInDialog,
+                            onSignOutYouTube = viewModel::signOutYouTube,
+                            onSignOutGoogle = {
+                                scope.launch {
+                                    viewModel.prepareForSignOut()
+                                    signOutWithCredentialClear(context)
+                                }
+                            },
                         )
                     }
                 }
@@ -306,8 +382,9 @@ fun SwaraRootApp(
             }
         }
 
-        // Non-intrusive playback error banner with quick fallback actions
+        // Non-intrusive playback / cloud sync error banner with quick fallback actions
         val playbackError = uiState.playbackError
+        val syncError = uiState.syncError
         if (playbackError != null) {
             Snackbar(
                 modifier = Modifier
@@ -336,6 +413,27 @@ fun SwaraRootApp(
             ) {
                 Text(
                     text = playbackError,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SwaraTextPrimary,
+                )
+            }
+        } else if (syncError != null) {
+            Snackbar(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                shape = RoundedCornerShape(18.dp),
+                containerColor = SwaraSheetBackground,
+                contentColor = SwaraTextPrimary,
+                action = {
+                    TextButton(onClick = viewModel::clearSyncError) {
+                        Text("Dismiss", color = Color.White)
+                    }
+                },
+            ) {
+                Text(
+                    text = syncError,
                     style = MaterialTheme.typography.bodyMedium,
                     color = SwaraTextPrimary,
                 )

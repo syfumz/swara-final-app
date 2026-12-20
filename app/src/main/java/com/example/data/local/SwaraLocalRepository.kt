@@ -57,4 +57,6 @@ class SwaraLocalRepository(private val trackDao: TrackDao) {
         }
         trackDao.upsert(updated)
     }
+
+    suspend fun getAllTracksSnapshot(): List<TrackEntity> = trackDao.getAllTracks()
 }

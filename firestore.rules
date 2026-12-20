@@ -1,0 +1,125 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestampBound(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() <= 120 &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 1000)) &&
+             data.preferredEngineMode is string &&
+             data.preferredEngineMode in ['AUTO', 'INNERTUBE', 'NEWPIPE', 'PIPED_INVIDIOUS', 'WEB_EMBED'] &&
+             data.localDataMigrated is bool &&
+             isValidTimestampBound(data.createdAt) &&
+             isValidTimestampBound(data.updatedAt);
+    }
+
+    function isValidTrackActivity(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 500 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.artist is string && data.artist.size() <= 200 &&
+             data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
+             data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000 &&
+             data.album is string && data.album.size() <= 200 &&
+             data.viewCount is int && data.viewCount >= 0 &&
+             data.liked is bool &&
+             data.playCount is int && data.playCount >= 0 && data.playCount <= 1000000 &&
+             data.lastPlayedAt is int && data.lastPlayedAt >= 0 &&
+             isValidTimestampBound(data.createdAt) &&
+             isValidTimestampBound(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'preferredEngineMode',
+                         'localDataMigrated', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'photoUrl', 'preferredEngineMode',
+                         'localDataMigrated', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'photoUrl', 'preferredEngineMode',
+                         'localDataMigrated', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /tracks/{trackId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(trackId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(trackId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'videoUrl', 'title', 'artist', 'durationSeconds',
+                           'thumbnailUrl', 'album', 'viewCount', 'liked',
+                           'playCount', 'lastPlayedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'videoUrl', 'title', 'artist', 'durationSeconds',
+                           'thumbnailUrl', 'album', 'viewCount', 'liked',
+                           'playCount', 'lastPlayedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTrackActivity(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(trackId) &&
+                         isValidTrackActivity(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().videoUrl == existing().videoUrl &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'artist', 'durationSeconds', 'thumbnailUrl',
+                           'album', 'viewCount', 'liked', 'playCount',
+                           'lastPlayedAt', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(trackId);
+      }
+    }
+  }
+}

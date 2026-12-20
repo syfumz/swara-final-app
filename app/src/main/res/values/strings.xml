@@ -11,4 +11,16 @@
     <string name="stats_for_nerds">STATS FOR NERDS</string>
     <string name="view_audio_file_info">View audio file info</string>
     <string name="format_and_about">Format &amp; about</string>
+    <string name="auth_title">Welcome to Swara</string>
+    <string name="auth_subtitle">Sign in with Google to sync your listening history, liked songs, and playback settings across devices.</string>
+    <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="auth_signing_in">Signing in…</string>
+    <string name="auth_youtube_note">Need fewer YouTube bot checks? Connect an optional YouTube session inside Stream info or Library after signing in.</string>
+    <string name="account_section_title">Account &amp; Sync</string>
+    <string name="account_syncing">Syncing library to cloud…</string>
+    <string name="account_synced">Cloud sync active</string>
+    <string name="account_yt_session">YouTube Session</string>
+    <string name="account_yt_connected">Connected</string>
+    <string name="account_yt_optional">Optional</string>
+    <string name="account_sign_out_google">Sign out</string>
 </resources>
