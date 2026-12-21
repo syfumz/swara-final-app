@@ -46,19 +46,110 @@ enum class TrackProvider(
     val displayName: String,
     val badgeLabel: String,
 ) {
-    YOUTUBE("YouTube Music", "YouTube"),
-    AUDIUS("Audius", "Audius");
+    MONOCHROME("Monochrome", "MONOCHROME"),
+    YOUTUBE("YouTube Music", "YOUTUBE MUSIC"),
+    AUDIUS("Audius", "AUDIUS"),
+    LOCAL("Musik Lokal", "LOCAL");
 
     companion object {
         fun fromUrl(url: String): TrackProvider {
             val lower = url.lowercase()
             return when {
+                lower.startsWith("content://") || lower.startsWith("file://") -> LOCAL
+                lower.startsWith("https://monochrome.st/track/") ||
+                    lower.startsWith("https://monochrome.tf/track/") -> MONOCHROME
                 lower.startsWith("https://audius.co/swara-track/") -> AUDIUS
                 else -> YOUTUBE
             }
         }
     }
 }
+
+enum class SearchSourceFilter(val label: String) {
+    ALL("Semua sumber"),
+    MONOCHROME("Monochrome"),
+    YOUTUBE("YouTube Music"),
+    AUDIUS("Audius"),
+    LOCAL("Lokal"),
+}
+
+enum class AudioSourcePriority(
+    val displayName: String,
+    val description: String,
+) {
+    AUTO(
+        displayName = "Otomatis",
+        description = "Putar sesuai sumber lagu, dengan fallback aman jika gagal",
+    ),
+    MONOCHROME(
+        displayName = "Prioritaskan Monochrome",
+        description = "Cari kecocokan ketat di Monochrome terlebih dahulu",
+    ),
+    YOUTUBE(
+        displayName = "Prioritaskan YouTube Music",
+        description = "Utamakan InnerTube / InnerTubeX / NewPipe / Piped",
+    ),
+    LOCAL(
+        displayName = "Prioritaskan Musik Lokal",
+        description = "Utamakan file audio lokal di perangkat jika tersedia",
+    );
+
+    companion object {
+        fun fromStoredName(raw: String?): AudioSourcePriority {
+            if (raw.isNullOrBlank()) return AUTO
+            return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: AUTO
+        }
+    }
+}
+
+data class MonochromeCloudflareChallenge(
+    val verifyUrl: String,
+    val instanceUrl: String,
+    val message: String,
+    val detectedAtMs: Long,
+    val postReturnNote: String? = null,
+)
+
+enum class DownloadStatus {
+    IDLE,
+    DOWNLOADING,
+    COMPLETED,
+    FAILED,
+}
+
+enum class LibrarySection(val label: String) {
+    LIKED("Disukai"),
+    PLAYLISTS("Playlist"),
+    LOCAL("Lokal"),
+    DOWNLOADS("Download"),
+    HISTORY("Riwayat"),
+}
+
+data class DownloadedTrack(
+    val track: SwaraTrack,
+    val localFilePath: String,
+    val status: DownloadStatus,
+    val progressPercent: Int = 0,
+    val fileSizeBytes: Long = 0L,
+    val downloadedAt: Long = 0L,
+    val errorMessage: String? = null,
+)
+
+data class SwaraPlaylist(
+    val id: Long,
+    val name: String,
+    val createdAt: Long,
+    val tracks: List<SwaraTrack> = emptyList(),
+)
+
+data class MusicBrainzMetadata(
+    val recordingId: String,
+    val matchedTitle: String,
+    val matchedArtist: String,
+    val album: String = "",
+    val releaseYear: String = "",
+    val fetchedAt: Long = 0L,
+)
 
 enum class NowPlayingMediaMode(val label: String) {
     AUDIO("Audio"),
@@ -130,6 +221,11 @@ data class SwaraTrack(
 
     companion object {
         fun extractVideoId(url: String): String {
+            if (url.startsWith("content://") || url.startsWith("file://")) {
+                return url.substringAfterLast("/").ifBlank { url.hashCode().toString() }
+            }
+            val monoRegex = Regex("^https://monochrome\\.(?:st|tf)/track/([A-Za-z0-9_-]{1,32})", RegexOption.IGNORE_CASE)
+            monoRegex.find(url)?.groupValues?.getOrNull(1)?.let { return it }
             val regex = Regex("(?:v=|youtu\\.be/|shorts/|embed/)([A-Za-z0-9_-]{6,})")
             return regex.find(url)?.groupValues?.getOrNull(1) ?: url.substringAfterLast("/")
         }
@@ -154,6 +250,12 @@ data class StreamMetadata(
     val playerKind: ActivePlayerKind = ActivePlayerKind.EXOPLAYER,
     val isFallback: Boolean = false,
     val fallbackNote: String? = null,
+    val bitDepth: Int = 0,
+    val sampleRateHz: Int = 0,
+    val isLossless: Boolean = false,
+    val isHiRes: Boolean = false,
+    val sourceLabel: String = "",
+    val expiresHint: Boolean = false,
 ) {
     val badgeLabel: String
         get() = if (badgeSampleRate.isBlank()) badgeCodec else "$badgeCodec • $badgeSampleRate"

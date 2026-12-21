@@ -16,8 +16,9 @@ android {
     applicationId = "com.aistudio.swara.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val envVersionCode = System.getenv("APP_VERSION_CODE")?.trim()?.toIntOrNull()
+    versionCode = if (envVersionCode != null && envVersionCode > 0) envVersionCode else 1
+    versionName = System.getenv("APP_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

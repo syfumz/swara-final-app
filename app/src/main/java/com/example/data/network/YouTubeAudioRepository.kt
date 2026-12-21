@@ -2,6 +2,7 @@ package com.example.data.network
 
 import com.example.model.ActivePlayerKind
 import com.example.model.PlaybackEngineMode
+import com.example.model.SearchSourceFilter
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
 import com.example.model.TrackProvider
@@ -39,6 +40,14 @@ class YouTubeAudioRepository(
         },
     ),
     private val openProviders: OpenMusicProvidersClient = OpenMusicProvidersClient(),
+    private val monochromeRepository: MonochromeRepository = MonochromeRepository(
+        customInstanceUrlProvider = {
+            (sessionManager ?: YouTubeSessionManager.sharedSessionManager)
+                ?.customMonochromeUrl
+                ?.value
+                ?.takeIf { it.isNotBlank() }
+        },
+    ),
 ) {
 
     init {
@@ -47,29 +56,71 @@ class YouTubeAudioRepository(
 
     fun resetProxyRotation() {
         pipedInvidiousClient.resetHealthAndRefresh()
+        monochromeRepository.resetHealth()
     }
 
     /**
-     * Searches YouTube Music and full-length open music providers in parallel, merging
-     * results into one deduplicated list with fast per-provider timeouts.
+     * Searches Monochrome, YouTube Music, and Audius in parallel, merging results
+     * into one deduplicated list with fast per-provider timeouts.
      */
-    suspend fun searchAllProviders(query: String): Result<List<SwaraTrack>> = withContext(Dispatchers.IO) {
+    suspend fun searchAllProviders(query: String): Result<List<SwaraTrack>> =
+        searchByFilter(query = query, filter = SearchSourceFilter.ALL, localTracks = emptyList())
+
+    suspend fun searchByFilter(
+        query: String,
+        filter: SearchSourceFilter,
+        localTracks: List<SwaraTrack> = emptyList(),
+    ): Result<List<SwaraTrack>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
 
-        coroutineScope {
-            val youtubeDeferred = async {
-                withTimeoutOrNull(6_500L) { searchTracks(trimmed).getOrNull().orEmpty() }.orEmpty()
+        val filterLocal: () -> List<SwaraTrack> = {
+            val q = trimmed.lowercase()
+            localTracks.filter {
+                it.title.lowercase().contains(q) ||
+                    it.artist.lowercase().contains(q) ||
+                    it.album.lowercase().contains(q)
             }
-            val audiusDeferred = async {
-                withTimeoutOrNull(5_500L) { openProviders.searchAudius(trimmed, limit = 10).getOrNull().orEmpty() }.orEmpty()
-            }
+        }
 
-            val merged = OpenMusicProvidersClient.mergeUnifiedResults(
-                audius = audiusDeferred.await(),
-                youtube = youtubeDeferred.await(),
-            )
-            Result.success(merged)
+        when (filter) {
+            SearchSourceFilter.MONOCHROME -> {
+                val res = withTimeoutOrNull(8_000L) {
+                    monochromeRepository.searchTracks(trimmed, limit = 20)
+                } ?: Result.failure(java.io.IOException("Pencarian Monochrome timed out."))
+                res
+            }
+            SearchSourceFilter.YOUTUBE -> searchTracks(trimmed)
+            SearchSourceFilter.AUDIUS -> {
+                withTimeoutOrNull(6_500L) {
+                    openProviders.searchAudius(trimmed, limit = 20)
+                } ?: Result.failure(java.io.IOException("Pencarian Audius timed out."))
+            }
+            SearchSourceFilter.LOCAL -> Result.success(filterLocal())
+            SearchSourceFilter.ALL -> coroutineScope {
+                val monochromeDeferred = async {
+                    withTimeoutOrNull(5_500L) {
+                        monochromeRepository.searchTracks(trimmed, limit = 12).getOrNull().orEmpty()
+                    }.orEmpty()
+                }
+                val youtubeDeferred = async {
+                    withTimeoutOrNull(6_500L) {
+                        searchTracks(trimmed).getOrNull().orEmpty()
+                    }.orEmpty()
+                }
+                val audiusDeferred = async {
+                    withTimeoutOrNull(5_500L) {
+                        openProviders.searchAudius(trimmed, limit = 10).getOrNull().orEmpty()
+                    }.orEmpty()
+                }
+
+                val merged = OpenMusicProvidersClient.mergeUnifiedResults(
+                    audius = audiusDeferred.await(),
+                    youtube = youtubeDeferred.await(),
+                    monochrome = monochromeDeferred.await(),
+                )
+                Result.success(merged)
+            }
         }
     }
 
@@ -77,18 +128,33 @@ class YouTubeAudioRepository(
         track: SwaraTrack,
         mode: PlaybackEngineMode = PlaybackEngineMode.AUTO,
         skipEngines: Set<PlaybackEngineMode> = emptySet(),
+        excludeInnerTubeProfiles: Set<String> = emptySet(),
+        preferM4a: Boolean = false,
+        onStatus: ((String) -> Unit)? = null,
     ): Result<StreamMetadata> = withContext(Dispatchers.IO) {
         if (OpenMusicProvidersClient.isLegacyRemovedPreviewUrl(track.videoUrl) ||
             OpenMusicProvidersClient.isRemovedArchiveUrl(track.videoUrl)
         ) {
             return@withContext Result.failure(
-                IllegalStateException("Sumber lagu ini sudah tidak digunakan. Gunakan YouTube atau Audius.")
+                IllegalStateException("Sumber lagu ini sudah tidak digunakan. Gunakan Monochrome, YouTube, atau Audius.")
             )
         }
+        if (track.provider == TrackProvider.MONOCHROME) {
+            onStatus?.invoke("Mencoba stream Monochrome…")
+            return@withContext monochromeRepository.resolveStream(track)
+        }
         if (track.provider != TrackProvider.YOUTUBE) {
+            onStatus?.invoke("Menyiapkan audio ${track.provider.badgeLabel}…")
             return@withContext openProviders.resolveStream(track)
         }
-        extractBestAudioStream(track.videoUrl, mode, skipEngines)
+        extractBestAudioStream(
+            videoUrl = track.videoUrl,
+            mode = mode,
+            skipEngines = skipEngines,
+            excludeInnerTubeProfiles = excludeInnerTubeProfiles,
+            preferM4a = preferM4a,
+            onStatus = onStatus,
+        )
     }
 
     /**
@@ -165,6 +231,154 @@ class YouTubeAudioRepository(
         }
     }
 
+    /**
+     * Strict Monochrome lookup for a non-Monochrome track when AudioSourcePriority.MONOCHROME
+     * is selected. Never swaps silently to a different song, remix, or cover.
+     */
+    suspend fun findAndResolveMonochromeMatch(
+        track: SwaraTrack,
+    ): Result<Pair<SwaraTrack, StreamMetadata>> = withContext(Dispatchers.IO) {
+        val cleanTitle = OpenMusicProvidersClient.normalizeMatchText(track.title)
+        val cleanArtist = OpenMusicProvidersClient.normalizeArtistText(track.artist)
+        val query = "$cleanTitle $cleanArtist".trim().ifBlank { track.title }
+
+        val candidatesRes = withTimeoutOrNull(6_000L) {
+            monochromeRepository.searchTracks(query, limit = 10)
+        } ?: return@withContext Result.failure(java.io.IOException("Pencarian Monochrome timed out."))
+
+        val candidates = candidatesRes.getOrElse { return@withContext Result.failure(it) }
+        val strictMatches = candidates
+            .filter {
+                OpenMusicProvidersClient.isReliableFallbackMatch(
+                    targetTitle = track.title,
+                    targetArtist = track.artist,
+                    targetDurationSeconds = track.durationSeconds,
+                    candidate = it,
+                )
+            }
+            .sortedByDescending { OpenMusicProvidersClient.matchScore(track.title, track.artist, it) }
+            .take(2)
+
+        var lastError: Throwable? = null
+        for (candidate in strictMatches) {
+            val resolved = monochromeRepository.resolveStream(candidate)
+            if (resolved.isSuccess) {
+                return@withContext Result.success(candidate to resolved.getOrThrow())
+            }
+            lastError = resolved.exceptionOrNull()
+        }
+        Result.failure(lastError ?: IllegalStateException("Tidak ditemukan versi yang cocok di Monochrome."))
+    }
+
+    suspend fun findAndResolveYouTubeMatch(
+        track: SwaraTrack,
+        mode: PlaybackEngineMode = PlaybackEngineMode.AUTO,
+        onStatus: ((String) -> Unit)? = null,
+    ): Result<Pair<SwaraTrack, StreamMetadata>> = withContext(Dispatchers.IO) {
+        val cleanTitle = OpenMusicProvidersClient.normalizeMatchText(track.title)
+        val cleanArtist = OpenMusicProvidersClient.normalizeArtistText(track.artist)
+        val query = "$cleanTitle $cleanArtist".trim().ifBlank { track.title }
+        val candidates = withTimeoutOrNull(6_500L) {
+            searchTracks(query).getOrNull().orEmpty()
+        }.orEmpty()
+
+        val match = OpenMusicProvidersClient.pickBestFallbackMatch(
+            targetTitle = track.title,
+            targetArtist = track.artist,
+            targetDurationSeconds = track.durationSeconds,
+            fullCandidates = candidates,
+        ) ?: return@withContext Result.failure(
+            IllegalStateException("Tidak ditemukan versi yang cocok di YouTube Music.")
+        )
+
+        onStatus?.invoke("Beralih ke YouTube Music untuk lagu yang sama…")
+        val resolved = extractBestAudioStream(
+            videoUrl = match.videoUrl,
+            mode = mode,
+            onStatus = onStatus,
+        )
+        resolved.map { meta ->
+            match to meta.copy(
+                isFallback = true,
+                fallbackNote = "Fallback dari ${track.provider.displayName} ke YouTube Music",
+            )
+        }
+    }
+
+    /**
+     * Strict Monochrome lookup for a non-Monochrome track when AudioSourcePriority.MONOCHROME
+     * is selected. Never swaps silently to a different song, remix, or cover.
+     */
+    suspend fun findAndResolveMonochromeMatch(
+        track: SwaraTrack,
+    ): Result<Pair<SwaraTrack, StreamMetadata>> = withContext(Dispatchers.IO) {
+        val cleanTitle = OpenMusicProvidersClient.normalizeMatchText(track.title)
+        val cleanArtist = OpenMusicProvidersClient.normalizeArtistText(track.artist)
+        val query = "$cleanTitle $cleanArtist".trim().ifBlank { track.title }
+
+        val candidatesRes = withTimeoutOrNull(6_000L) {
+            monochromeRepository.searchTracks(query, limit = 10)
+        } ?: return@withContext Result.failure(java.io.IOException("Pencarian Monochrome timed out."))
+
+        val candidates = candidatesRes.getOrElse { return@withContext Result.failure(it) }
+        val strictMatches = candidates
+            .filter {
+                OpenMusicProvidersClient.isReliableFallbackMatch(
+                    targetTitle = track.title,
+                    targetArtist = track.artist,
+                    targetDurationSeconds = track.durationSeconds,
+                    candidate = it,
+                )
+            }
+            .sortedByDescending { OpenMusicProvidersClient.matchScore(track.title, track.artist, it) }
+            .take(2)
+
+        var lastError: Throwable? = null
+        for (candidate in strictMatches) {
+            val resolved = monochromeRepository.resolveStream(candidate)
+            if (resolved.isSuccess) {
+                return@withContext Result.success(candidate to resolved.getOrThrow())
+            }
+            lastError = resolved.exceptionOrNull()
+        }
+        Result.failure(lastError ?: IllegalStateException("Tidak ditemukan versi yang cocok di Monochrome."))
+    }
+
+    suspend fun findAndResolveYouTubeMatch(
+        track: SwaraTrack,
+        mode: PlaybackEngineMode = PlaybackEngineMode.AUTO,
+        onStatus: ((String) -> Unit)? = null,
+    ): Result<Pair<SwaraTrack, StreamMetadata>> = withContext(Dispatchers.IO) {
+        val cleanTitle = OpenMusicProvidersClient.normalizeMatchText(track.title)
+        val cleanArtist = OpenMusicProvidersClient.normalizeArtistText(track.artist)
+        val query = "$cleanTitle $cleanArtist".trim().ifBlank { track.title }
+        val candidates = withTimeoutOrNull(6_500L) {
+            searchTracks(query).getOrNull().orEmpty()
+        }.orEmpty()
+
+        val match = OpenMusicProvidersClient.pickBestFallbackMatch(
+            targetTitle = track.title,
+            targetArtist = track.artist,
+            targetDurationSeconds = track.durationSeconds,
+            fullCandidates = candidates,
+        ) ?: return@withContext Result.failure(
+            IllegalStateException("Tidak ditemukan versi yang cocok di YouTube Music.")
+        )
+
+        onStatus?.invoke("Beralih ke YouTube Music untuk lagu yang sama…")
+        val resolved = extractBestAudioStream(
+            videoUrl = match.videoUrl,
+            mode = mode,
+            onStatus = onStatus,
+        )
+        resolved.map { meta ->
+            match to meta.copy(
+                isFallback = true,
+                fallbackNote = "Fallback dari ${track.provider.displayName} ke YouTube Music",
+            )
+        }
+    }
+
     suspend fun searchTracks(query: String): Result<List<SwaraTrack>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
@@ -217,6 +431,9 @@ class YouTubeAudioRepository(
         videoUrl: String,
         mode: PlaybackEngineMode = PlaybackEngineMode.AUTO,
         skipEngines: Set<PlaybackEngineMode> = emptySet(),
+        excludeInnerTubeProfiles: Set<String> = emptySet(),
+        preferM4a: Boolean = false,
+        onStatus: ((String) -> Unit)? = null,
     ): Result<StreamMetadata> = withContext(Dispatchers.IO) {
         val videoId = SwaraTrack.extractVideoId(videoUrl)
 
@@ -225,27 +442,16 @@ class YouTubeAudioRepository(
             return@withContext Result.success(buildWebEmbedMetadata(videoId, videoUrl, isFallback = false, fallbackNote = null))
         }
 
-        // Fast-path: if bot-check was already detected on direct YouTube clients in AUTO mode,
-        // skip INNERTUBE/NEWPIPE to avoid stalling, but ALWAYS try Piped/Invidious before Web Player.
-        val directBlocked = mode == PlaybackEngineMode.AUTO &&
-            currentSession()?.isDirectExtractionBlocked() == true &&
-            currentSession()?.isSignedIn?.value != true
-
+        // Always try direct ExoPlayer engines thoroughly in AUTO mode — never let a prior
+        // track's transient error permanently poison subsequent tracks into Web fallback.
         val orderedEngines = when (mode) {
-            PlaybackEngineMode.AUTO -> if (directBlocked) {
-                listOf(
-                    PlaybackEngineMode.PIPED_INVIDIOUS,
-                    PlaybackEngineMode.WEB_EMBED,
-                )
-            } else {
-                listOf(
-                    PlaybackEngineMode.INNERTUBEX,
-                    PlaybackEngineMode.INNERTUBE,
-                    PlaybackEngineMode.NEWPIPE,
-                    PlaybackEngineMode.PIPED_INVIDIOUS,
-                    PlaybackEngineMode.WEB_EMBED,
-                )
-            }
+            PlaybackEngineMode.AUTO -> listOf(
+                PlaybackEngineMode.INNERTUBE,
+                PlaybackEngineMode.INNERTUBEX,
+                PlaybackEngineMode.NEWPIPE,
+                PlaybackEngineMode.PIPED_INVIDIOUS,
+                PlaybackEngineMode.WEB_EMBED,
+            )
             PlaybackEngineMode.INNERTUBEX -> listOf(PlaybackEngineMode.INNERTUBEX)
             PlaybackEngineMode.INNERTUBE -> listOf(PlaybackEngineMode.INNERTUBE)
             PlaybackEngineMode.NEWPIPE -> listOf(PlaybackEngineMode.NEWPIPE)
@@ -255,46 +461,44 @@ class YouTubeAudioRepository(
 
         var lastReason: String? = null
         var attemptedAnyDirect = false
-        var hitBotCheckOnDirect = directBlocked
 
         for (engine in orderedEngines) {
             when (engine) {
-                PlaybackEngineMode.INNERTUBEX -> {
-                    attemptedAnyDirect = true
-                    val res = innerTubeXClient.extractBestAudioStream(videoUrl)
-                    if (res.isSuccess) {
-                        return@withContext res
-                    }
-                    val rawErr = res.exceptionOrNull()?.localizedMessage
-                    lastReason = summarizeError(rawErr)
-                    if (mode == PlaybackEngineMode.AUTO && isBotCheckError(rawErr)) {
-                        hitBotCheckOnDirect = true
-                        currentSession()?.markDirectExtractionBlocked()
-                    }
-                }
                 PlaybackEngineMode.INNERTUBE -> {
                     attemptedAnyDirect = true
-                    if (mode == PlaybackEngineMode.AUTO && hitBotCheckOnDirect) {
-                        continue
-                    }
-                    val res = innerTubeClient.extractBestAudioStream(videoUrl)
+                    onStatus?.invoke("Mencoba InnerTube…")
+                    val res = withTimeoutOrNull(INNERTUBE_TIMEOUT_MS) {
+                        innerTubeClient.extractBestAudioStream(
+                            videoUrl = videoUrl,
+                            excludeProfiles = excludeInnerTubeProfiles,
+                            preferM4a = preferM4a,
+                            onStatus = onStatus,
+                        )
+                    } ?: Result.failure(java.io.IOException("InnerTube timed out"))
                     if (res.isSuccess) {
+                        currentSession()?.clearDirectExtractionBlock()
                         return@withContext res
                     }
-                    val rawErr = res.exceptionOrNull()?.localizedMessage
-                    lastReason = summarizeError(rawErr) ?: lastReason
-                    if (mode == PlaybackEngineMode.AUTO && isBotCheckError(rawErr)) {
-                        hitBotCheckOnDirect = true
-                        currentSession()?.markDirectExtractionBlocked()
+                    lastReason = summarizeError(res.exceptionOrNull()?.localizedMessage) ?: lastReason
+                }
+                PlaybackEngineMode.INNERTUBEX -> {
+                    attemptedAnyDirect = true
+                    onStatus?.invoke("Mencoba InnerTubeX…")
+                    val res = withTimeoutOrNull(INNERTUBEX_TIMEOUT_MS) {
+                        innerTubeXClient.extractBestAudioStream(videoUrl)
+                    } ?: Result.failure(java.io.IOException("InnerTubeX timed out"))
+                    if (res.isSuccess) {
+                        currentSession()?.clearDirectExtractionBlock()
+                        return@withContext res
                     }
+                    lastReason = summarizeError(res.exceptionOrNull()?.localizedMessage) ?: lastReason
                 }
                 PlaybackEngineMode.NEWPIPE -> {
                     attemptedAnyDirect = true
-                    if (mode == PlaybackEngineMode.AUTO && hitBotCheckOnDirect) {
-                        // Direct YouTube endpoints share the same IP reputation; jump straight to Piped/Invidious proxy
-                        continue
-                    }
-                    val res = extractBestAudioWithNewPipe(videoUrl)
+                    onStatus?.invoke("Mencoba NewPipe…")
+                    val res = withTimeoutOrNull(NEWPIPE_TIMEOUT_MS) {
+                        extractBestAudioWithNewPipe(videoUrl)
+                    } ?: Result.failure(java.io.IOException("NewPipe timed out"))
                     if (res.isSuccess) {
                         val meta = res.getOrThrow()
                         return@withContext Result.success(
@@ -304,34 +508,27 @@ class YouTubeAudioRepository(
                             )
                         )
                     }
-                    val rawErr = res.exceptionOrNull()?.localizedMessage
-                    lastReason = summarizeError(rawErr) ?: lastReason
-                    if (mode == PlaybackEngineMode.AUTO && isBotCheckError(rawErr)) {
-                        hitBotCheckOnDirect = true
-                        currentSession()?.markDirectExtractionBlocked()
-                    }
+                    lastReason = summarizeError(res.exceptionOrNull()?.localizedMessage) ?: lastReason
                 }
                 PlaybackEngineMode.PIPED_INVIDIOUS -> {
                     attemptedAnyDirect = true
-                    val res = pipedInvidiousClient.extractBestAudioStream(videoUrl)
+                    onStatus?.invoke("Mencoba Piped/Invidious…")
+                    val res = withTimeoutOrNull(PIPED_TIMEOUT_MS) {
+                        pipedInvidiousClient.extractBestAudioStream(videoUrl)
+                    } ?: Result.failure(java.io.IOException("Piped/Invidious timed out"))
                     if (res.isSuccess) {
                         val meta = res.getOrThrow()
                         return@withContext Result.success(
                             meta.copy(
                                 isFallback = mode == PlaybackEngineMode.AUTO,
-                                fallbackNote = if (mode == PlaybackEngineMode.AUTO) {
-                                    lastReason ?: if (hitBotCheckOnDirect) {
-                                        "Switched to Piped/Invidious proxy (YouTube bot check)"
-                                    } else {
-                                        null
-                                    }
-                                } else null,
+                                fallbackNote = if (mode == PlaybackEngineMode.AUTO) lastReason else null,
                             )
                         )
                     }
                     lastReason = summarizeError(res.exceptionOrNull()?.localizedMessage) ?: lastReason
                 }
                 PlaybackEngineMode.WEB_EMBED -> {
+                    onStatus?.invoke("Beralih ke Web Player…")
                     val note = when {
                         !lastReason.isNullOrBlank() -> lastReason
                         attemptedAnyDirect -> "Direct audio streams unavailable"
@@ -385,13 +582,6 @@ class YouTubeAudioRepository(
 
     private fun currentSession(): YouTubeSessionManager? =
         sessionManager ?: YouTubeSessionManager.sharedSessionManager
-
-    private fun isBotCheckError(raw: String?): Boolean {
-        if (raw.isNullOrBlank()) return false
-        return raw.contains("not a bot", ignoreCase = true) ||
-            raw.contains("LOGIN_REQUIRED", ignoreCase = true) ||
-            raw.contains("confirm you're not", ignoreCase = true)
-    }
 
     private fun summarizeError(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
@@ -552,6 +742,11 @@ class YouTubeAudioRepository(
     }
 
     companion object {
+        private const val INNERTUBE_TIMEOUT_MS = 16_000L
+        private const val INNERTUBEX_TIMEOUT_MS = 13_000L
+        private const val NEWPIPE_TIMEOUT_MS = 10_000L
+        private const val PIPED_TIMEOUT_MS = 10_000L
+
         @Volatile
         private var initialized = false
 

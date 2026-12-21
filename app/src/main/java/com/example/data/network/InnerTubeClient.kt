@@ -24,6 +24,13 @@ class InnerTubeClient(
     private val client: okhttp3.OkHttpClient = OkHttpDownloader.sharedClient,
     private val sessionManager: YouTubeSessionManager? = null,
 ) {
+    private val fastPlayerClient: okhttp3.OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(3500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(4500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .writeTimeout(4500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     data class ClientProfile(
         val name: String,
@@ -142,33 +149,42 @@ class InnerTubeClient(
         return tracks.distinctBy { it.videoUrl }
     }
 
-    suspend fun extractBestAudioStream(videoUrl: String): Result<StreamMetadata> =
+    suspend fun extractBestAudioStream(
+        videoUrl: String,
+        excludeProfiles: Set<String> = emptySet(),
+        preferM4a: Boolean = false,
+        onStatus: ((String) -> Unit)? = null,
+    ): Result<StreamMetadata> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val videoId = SwaraTrack.extractVideoId(videoUrl)
                 require(videoId.isNotBlank()) { "Invalid YouTube video ID." }
 
-                val visitorData = currentSession()?.getOrFetchVisitorData(client)
+                val session = currentSession()
+                val isSignedIn = session?.isSignedIn?.value == true
+                val visitorData = session?.getOrFetchVisitorData(client)
                 val errors = mutableListOf<String>()
-                var botCheckHits = 0
 
-                for (profile in PLAYER_PROFILES) {
+                val profiles = orderedPlayerProfiles(isSignedIn = isSignedIn)
+                    .filterNot { it.name in excludeProfiles }
+
+                for (profile in profiles) {
+                    onStatus?.invoke("Mencoba InnerTube (${profile.name})…")
                     try {
-                        val metadata = fetchPlayerStream(videoId, videoUrl, profile, visitorData)
+                        val metadata = fetchPlayerStream(
+                            videoId = videoId,
+                            videoUrl = videoUrl,
+                            profile = profile,
+                            visitorData = visitorData,
+                            preferM4a = preferM4a,
+                        )
                         if (metadata != null) {
-                            currentSession()?.clearDirectExtractionBlock()
+                            session?.clearDirectExtractionBlock()
                             return@runCatching metadata
                         }
                     } catch (e: Throwable) {
                         val msg = e.localizedMessage ?: profile.name
                         errors.add(msg)
-                        if (isBotCheckMessage(msg)) {
-                            botCheckHits++
-                            if (botCheckHits >= 2) {
-                                currentSession()?.markDirectExtractionBlocked()
-                                throw IOException("LOGIN_REQUIRED: YouTube bot check active on this IP")
-                            }
-                        }
                     }
                 }
 
@@ -184,14 +200,16 @@ class InnerTubeClient(
                 val videoId = SwaraTrack.extractVideoId(videoUrl)
                 require(videoId.isNotBlank()) { "Invalid YouTube video ID." }
 
-                val visitorData = currentSession()?.getOrFetchVisitorData(client)
+                val session = currentSession()
+                val isSignedIn = session?.isSignedIn?.value == true
+                val visitorData = session?.getOrFetchVisitorData(client)
                 var lastError: Throwable? = null
 
-                for (profile in PLAYER_PROFILES) {
+                for (profile in orderedPlayerProfiles(isSignedIn = isSignedIn)) {
                     try {
                         val videoInfo = fetchPlayerVideoStream(videoId, profile, visitorData)
                         if (videoInfo != null) {
-                            currentSession()?.clearDirectExtractionBlock()
+                            session?.clearDirectExtractionBlock()
                             return@runCatching videoInfo
                         }
                     } catch (e: Throwable) {
@@ -203,17 +221,12 @@ class InnerTubeClient(
             }
         }
 
-    private fun isBotCheckMessage(message: String): Boolean {
-        return message.contains("not a bot", ignoreCase = true) ||
-            message.contains("LOGIN_REQUIRED", ignoreCase = true) ||
-            message.contains("confirm you're not", ignoreCase = true)
-    }
-
     private fun fetchPlayerStream(
         videoId: String,
         videoUrl: String,
         profile: ClientProfile,
         visitorData: String?,
+        preferM4a: Boolean = false,
     ): StreamMetadata? {
         val clientObj = JSONObject().apply {
             put("clientName", profile.name)
@@ -258,6 +271,7 @@ class InnerTubeClient(
             body = bodyJson,
             userAgent = profile.userAgent,
             extraHeaders = headers,
+            useFastClient = true,
         )
 
         val playability = responseJson.optJSONObject("playabilityStatus")
@@ -291,10 +305,15 @@ class InnerTubeClient(
             mime.contains("mp4", ignoreCase = true) || mime.contains("mp4a", ignoreCase = true)
         }
 
-        val selected = opusCandidates.maxByOrNull { formatBitrate(it) }
-            ?: m4aCandidates.maxByOrNull { formatBitrate(it) }
-            ?: directAudioFormats.maxByOrNull { formatBitrate(it) }
-            ?: return null
+        val selected = if (preferM4a) {
+            m4aCandidates.maxByOrNull { formatBitrate(it) }
+                ?: opusCandidates.maxByOrNull { formatBitrate(it) }
+                ?: directAudioFormats.maxByOrNull { formatBitrate(it) }
+        } else {
+            opusCandidates.maxByOrNull { formatBitrate(it) }
+                ?: m4aCandidates.maxByOrNull { formatBitrate(it) }
+                ?: directAudioFormats.maxByOrNull { formatBitrate(it) }
+        } ?: return null
 
         val mime = selected.optString("mimeType", "")
         val isOpus = mime.contains("opus", ignoreCase = true)
@@ -410,6 +429,7 @@ class InnerTubeClient(
             body = bodyJson,
             userAgent = profile.userAgent,
             extraHeaders = headers,
+            useFastClient = true,
         )
         val status = responseJson.optJSONObject("playabilityStatus")?.optString("status")
         if (status != null && status != "OK") {
@@ -515,6 +535,7 @@ class InnerTubeClient(
         body: JSONObject,
         userAgent: String,
         extraHeaders: Map<String, String>,
+        useFastClient: Boolean = false,
     ): JSONObject {
         val reqBody = body.toString().toRequestBody(JSON_MEDIA_TYPE)
         val builder = Request.Builder()
@@ -525,7 +546,8 @@ class InnerTubeClient(
             .header("Accept", "application/json")
         extraHeaders.forEach { (k, v) -> builder.header(k, v) }
 
-        client.newCall(builder.build()).execute().use { response ->
+        val activeClient = if (useFastClient) fastPlayerClient else client
+        activeClient.newCall(builder.build()).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw IOException("InnerTube HTTP ${response.code}")
@@ -792,5 +814,30 @@ class InnerTubeClient(
                 androidSdkVersion = 35,
             ),
         )
+
+        fun orderedPlayerProfiles(isSignedIn: Boolean): List<ClientProfile> {
+            val priorityNames = if (isSignedIn) {
+                listOf(
+                    "ANDROID_VR",
+                    "MWEB",
+                    "WEB_EMBEDDED_PLAYER",
+                    "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                    "ANDROID",
+                    "IOS",
+                )
+            } else {
+                listOf(
+                    "ANDROID_VR",
+                    "IOS",
+                    "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                    "WEB_EMBEDDED_PLAYER",
+                    "MWEB",
+                    "ANDROID",
+                )
+            }
+            val byName = PLAYER_PROFILES.associateBy { it.name }
+            return priorityNames.mapNotNull { byName[it] } +
+                PLAYER_PROFILES.filterNot { it.name in priorityNames }
+        }
     }
 }

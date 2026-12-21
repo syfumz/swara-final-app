@@ -1,5 +1,6 @@
 package com.example.data.network
 
+import com.example.data.local.SwaraLocalRepository
 import com.example.model.LyricLine
 import com.example.model.SyncedLyricsResult
 import kotlinx.coroutines.Dispatchers
@@ -9,8 +10,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
-class LyricsRepository {
+class LyricsRepository(
+    private val localRepository: SwaraLocalRepository? = null,
+) {
 
     private val client = OkHttpDownloader.sharedClient
 
@@ -18,14 +22,29 @@ class LyricsRepository {
         withContext(Dispatchers.IO) {
             val cleanTitle = cleanQueryPart(trackName)
             val cleanArtist = cleanArtistPart(artistName)
+            if (cleanTitle.isBlank()) return@withContext null
 
-            val directResult = fetchDirect(cleanTitle, cleanArtist)
-            if (directResult != null && (directResult.lines.isNotEmpty() || !directResult.plainLyrics.isNullOrBlank())) {
-                return@withContext directResult
+            val cacheKey = "${cleanTitle.lowercase(Locale.ROOT)}::${cleanArtist.lowercase(Locale.ROOT)}"
+            localRepository?.getCachedLyrics(cacheKey)?.let { cached ->
+                return@withContext cached
             }
 
-            // Fallback to lrclib search endpoint for YouTube-formatted titles
-            fetchBySearch("$cleanTitle $cleanArtist")
+            val directResult = fetchDirect(cleanTitle, cleanArtist)
+            val resolved = if (
+                directResult != null &&
+                (directResult.lines.isNotEmpty() || !directResult.plainLyrics.isNullOrBlank())
+            ) {
+                directResult
+            } else {
+                // Fallback to lrclib search endpoint for YouTube-formatted titles
+                fetchBySearch("$cleanTitle $cleanArtist")
+                    ?: if (cleanArtist.isNotBlank()) fetchBySearch(cleanTitle) else null
+            }
+
+            if (resolved != null && (resolved.lines.isNotEmpty() || !resolved.plainLyrics.isNullOrBlank())) {
+                localRepository?.cacheLyrics(cacheKey, resolved)
+            }
+            resolved
         }
 
     private fun fetchDirect(trackName: String, artistName: String): SyncedLyricsResult? {
@@ -66,7 +85,7 @@ class LyricsRepository {
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
                     val synced = obj.optString("syncedLyrics", "")
-                    if (synced.isNotBlank()) {
+                    if (synced.isNotBlank() && synced != "null") {
                         return@runCatching parseLyricsJson(obj)
                     }
                 }
@@ -107,7 +126,7 @@ class LyricsRepository {
                 if (text.isEmpty()) return@mapNotNull null
                 LyricLine(
                     timeMs = minutes * 60_000L + seconds * 1_000L + millis,
-                    text = text
+                    text = text,
                 )
             }
             .sortedBy { it.timeMs }
@@ -115,12 +134,24 @@ class LyricsRepository {
 
     private fun cleanQueryPart(raw: String): String {
         return raw
-            .replace(Regex("""\((?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?|visualizer)|lyrics?|hd|4k|audio)\)""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\[(?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?|visualizer)|lyrics?|hd|4k|audio)\]""", RegexOption.IGNORE_CASE), "")
+            .replace(
+                Regex(
+                    """\((?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?|visualizer)|lyrics?|hd|4k|audio|mv)\)""",
+                    RegexOption.IGNORE_CASE,
+                ),
+                "",
+            )
+            .replace(
+                Regex(
+                    """\[(?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?|visualizer)|lyrics?|hd|4k|audio|mv)\]""",
+                    RegexOption.IGNORE_CASE,
+                ),
+                "",
+            )
             .replace(Regex("""\s+(?:ft\.?|feat\.?)\s+.*$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s+-\s+.*(?:audio|video|lyric).*$""", RegexOption.IGNORE_CASE), "")
             .trim()
-            .ifBlank { raw }
+            .ifBlank { raw.trim() }
     }
 
     private fun cleanArtistPart(raw: String): String {
@@ -128,6 +159,6 @@ class LyricsRepository {
             .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""VEVO$""", RegexOption.IGNORE_CASE), "")
             .trim()
-            .ifBlank { raw }
+            .ifBlank { raw.trim() }
     }
 }

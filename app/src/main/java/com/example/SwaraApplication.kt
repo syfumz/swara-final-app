@@ -3,9 +3,13 @@ package com.example
 import android.app.Application
 import android.util.Log
 import com.example.data.firebase.SwaraCloudRepository
+import com.example.data.local.LocalMusicScanner
 import com.example.data.local.SwaraDatabase
+import com.example.data.local.SwaraDownloadManager
 import com.example.data.local.SwaraLocalRepository
 import com.example.data.network.LyricsRepository
+import com.example.data.network.MonochromeRepository
+import com.example.data.network.MusicBrainzClient
 import com.example.data.network.YouTubeAudioRepository
 import com.example.data.network.YouTubeSessionManager
 import com.google.firebase.Firebase
@@ -53,9 +57,27 @@ class SwaraApplication : Application() {
         if (db != null && auth != null) SwaraCloudRepository(db, auth) else null
     }
     val database: SwaraDatabase by lazy { SwaraDatabase.getInstance(this) }
-    val localRepository: SwaraLocalRepository by lazy { SwaraLocalRepository(database.trackDao()) }
-    val youtubeRepository: YouTubeAudioRepository by lazy { YouTubeAudioRepository(sessionManager = sessionManager) }
-    val lyricsRepository: LyricsRepository by lazy { LyricsRepository() }
+    val localRepository: SwaraLocalRepository by lazy {
+        SwaraLocalRepository(database.trackDao(), database.libraryDao())
+    }
+    val localMusicScanner: LocalMusicScanner by lazy { LocalMusicScanner(this) }
+    val downloadManager: SwaraDownloadManager by lazy { SwaraDownloadManager(this, localRepository) }
+    val monochromeRepository: MonochromeRepository by lazy {
+        MonochromeRepository(
+            context = this,
+            customInstanceUrlProvider = {
+                sessionManager.customMonochromeUrl.value.takeIf { it.isNotBlank() }
+            },
+        )
+    }
+    val youtubeRepository: YouTubeAudioRepository by lazy {
+        YouTubeAudioRepository(
+            sessionManager = sessionManager,
+            monochromeRepository = monochromeRepository,
+        )
+    }
+    val lyricsRepository: LyricsRepository by lazy { LyricsRepository(localRepository) }
+    val musicBrainzClient: MusicBrainzClient by lazy { MusicBrainzClient(localRepository) }
 
     override fun onCreate() {
         super.onCreate()

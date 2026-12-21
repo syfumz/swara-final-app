@@ -93,7 +93,10 @@ class OpenMusicProvidersClient(
                             playerKind = ActivePlayerKind.EXOPLAYER,
                         )
                     }
+                    TrackProvider.MONOCHROME -> throw IllegalArgumentException("Use MonochromeRepository for Monochrome tracks.")
+                    TrackProvider.MONOCHROME -> throw IllegalArgumentException("Use MonochromeRepository for Monochrome tracks.")
                     TrackProvider.YOUTUBE -> throw IllegalArgumentException("Use YouTube extractor for YouTube tracks.")
+                    TrackProvider.LOCAL -> throw IllegalArgumentException("Local MediaStore tracks play directly via ExoPlayer.")
                 }
             }
         }
@@ -278,9 +281,11 @@ class OpenMusicProvidersClient(
         internal fun mergeUnifiedResults(
             audius: List<SwaraTrack>,
             youtube: List<SwaraTrack>,
-            maxItems: Int = 32,
+            maxItems: Int = 36,
+            monochrome: List<SwaraTrack> = emptyList(),
         ): List<SwaraTrack> {
-            val buckets = listOf(youtube, audius)
+            val buckets = listOf(monochrome, youtube, audius).filter { it.isNotEmpty() }
+            if (buckets.isEmpty()) return emptyList()
             val maxLen = buckets.maxOfOrNull { it.size } ?: 0
             val seen = LinkedHashSet<String>()
             val merged = mutableListOf<SwaraTrack>()

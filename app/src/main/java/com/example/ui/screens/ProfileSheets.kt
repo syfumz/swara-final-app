@@ -74,12 +74,15 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.firebase.getAppSigningSha1
+import com.example.data.firebase.getAppVersionCode
 import com.example.data.firebase.getAppVersionName
 import com.example.data.firebase.isFirebaseConfigured
 import com.example.data.firebase.onGoogleSignInClicked
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
+import com.example.model.AudioSourcePriority
+import com.example.model.AudioSourcePriority
 import com.example.model.LiquidGlassIntensity
 import com.example.model.PlaybackEngineMode
 import com.example.model.TrackProvider
@@ -641,15 +644,23 @@ fun ProfilePlaybackSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileSourceSheet(
+    audioSourcePriority: AudioSourcePriority = AudioSourcePriority.AUTO,
     customProxyUrl: String,
     customProxyError: String?,
+    customMonochromeUrl: String = "",
+    customMonochromeError: String? = null,
+    onSelectAudioSourcePriority: (AudioSourcePriority) -> Unit = {},
     onSaveCustomProxyUrl: (String) -> Unit,
     onClearCustomProxyUrl: () -> Unit,
     onClearCustomProxyError: () -> Unit,
+    onSaveCustomMonochromeUrl: (String) -> Unit = {},
+    onClearCustomMonochromeUrl: () -> Unit = {},
+    onClearCustomMonochromeError: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var serverDraft by rememberSaveable(customProxyUrl) { mutableStateOf(customProxyUrl) }
+    var monoServerDraft by rememberSaveable(customMonochromeUrl) { mutableStateOf(customMonochromeUrl) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -708,8 +719,10 @@ fun ProfileSourceSheet(
 
                     TrackProvider.entries.forEach { provider ->
                         val desc = when (provider) {
-                            TrackProvider.YOUTUBE -> "Katalog utama via InnerTubeX / NewPipe / Piped"
-                            TrackProvider.AUDIUS -> "Streaming penuh MP3 resmi tanpa login"
+                            TrackProvider.MONOCHROME -> "Streaming audio via Monochrome / hifi-api HTTPS (FLAC/Hi-Res/AAC sesuai respons server)"
+                            TrackProvider.YOUTUBE -> "Katalog utama via InnerTube / InnerTubeX / NewPipe / Piped"
+                            TrackProvider.AUDIUS -> "Streaming penuh MP3 resmi & mendukung download offline"
+                            TrackProvider.LOCAL -> "File audio di perangkat Anda melalui MediaStore"
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -840,6 +853,151 @@ fun ProfileSourceSheet(
                     }
                 }
             }
+
+            // Prioritas Sumber Audio
+            LiquidGlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                backgroundColor = SwaraGlassSurface,
+                borderColor = SwaraGlassBorder,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Prioritas sumber audio",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = SwaraTextPrimary,
+                    )
+                    Text(
+                        text = "Swara tetap hanya berpindah ke lagu yang cocok (judul, artis, & durasi).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SwaraTextSecondary,
+                    )
+                    AudioSourcePriority.entries.forEach { option ->
+                        val selected = option == audioSourcePriority
+                        Surface(
+                            onClick = { onSelectAudioSourcePriority(option) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) Color.White.copy(alpha = 0.6f) else SwaraGlassBorder,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("audio_priority_${option.name.lowercase()}"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = option.displayName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = SwaraTextPrimary,
+                                )
+                                Text(
+                                    text = option.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SwaraTextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Custom Monochrome / HiFi API Server Card
+            LiquidGlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                backgroundColor = SwaraGlassSurface,
+                borderColor = SwaraGlassBorder,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Dns,
+                            contentDescription = null,
+                            tint = SwaraTextPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Server Monochrome / HiFi API kustom",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = SwaraTextPrimary,
+                        )
+                    }
+                    Text(
+                        text = "Opsional. Masukkan URL instance Monochrome / hifi-api HTTPS publik Anda sendiri jika instance publik meminta verifikasi Cloudflare atau sedang sibuk.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SwaraTextSecondary,
+                    )
+                    OutlinedTextField(
+                        value = monoServerDraft,
+                        onValueChange = {
+                            monoServerDraft = it
+                            if (customMonochromeError != null) onClearCustomMonochromeError()
+                        },
+                        label = { Text("URL server Monochrome HTTPS") },
+                        placeholder = { Text("https://api.monochrome.st") },
+                        singleLine = true,
+                        isError = customMonochromeError != null,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = SwaraGlassBorderBright,
+                            focusedTextColor = SwaraTextPrimary,
+                            unfocusedTextColor = SwaraTextPrimary,
+                            cursorColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_custom_monochrome_input"),
+                    )
+                    if (customMonochromeError != null) {
+                        Text(
+                            text = customMonochromeError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlassPillButton(
+                            text = "Simpan",
+                            onClick = { onSaveCustomMonochromeUrl(monoServerDraft) },
+                            modifier = Modifier.testTag("profile_save_custom_monochrome_button"),
+                        )
+                        if (customMonochromeUrl.isNotBlank() || monoServerDraft.isNotBlank()) {
+                            GlassPillButton(
+                                text = "Reset",
+                                onClick = {
+                                    monoServerDraft = ""
+                                    onClearCustomMonochromeUrl()
+                                },
+                                modifier = Modifier.testTag("profile_reset_custom_monochrome_button"),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -853,6 +1011,7 @@ fun ProfileInfoSheet(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val versionName = remember(context) { getAppVersionName(context) }
+    val versionCode = remember(context) { getAppVersionCode(context) }
     val packageName = remember(context) { context.packageName }
     val firebaseReady = remember(context) { isFirebaseConfigured(context) }
     val sha1 = remember(context) { getAppSigningSha1(context) }
@@ -897,7 +1056,7 @@ fun ProfileInfoSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ProfileInfoRow(label = "Aplikasi", value = "Swara", mono = false)
-                    ProfileInfoRow(label = "Versi", value = versionName, mono = true)
+                    ProfileInfoRow(label = "Versi", value = "$versionName ($versionCode)", mono = true)
                     ProfileInfoRow(label = "Package ID", value = packageName, mono = true)
                     ProfileInfoRow(
                         label = "Firebase",

@@ -36,9 +36,9 @@ class InnerTubeXClient(
     private val httpClient: HttpClient by lazy {
         HttpClient(OkHttp) {
             install(HttpTimeout) {
-                connectTimeoutMillis = 10_000L
-                requestTimeoutMillis = 18_000L
-                socketTimeoutMillis = 15_000L
+                connectTimeoutMillis = 5_000L
+                requestTimeoutMillis = 12_000L
+                socketTimeoutMillis = 9_000L
             }
             followRedirects = true
         }
@@ -466,7 +466,7 @@ class InnerTubeXClient(
     companion object {
         private val DURATION_REGEX = Regex("""^\d{1,2}:\d{2}(:\d{2})?$""")
         private const val SONGS_SEARCH_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
-        private const val SEARCH_TIMEOUT_MS = 14_000L
-        private const val EXTRACT_TIMEOUT_MS = 22_000L
+        private const val SEARCH_TIMEOUT_MS = 10_000L
+        private const val EXTRACT_TIMEOUT_MS = 12_000L
     }
 }

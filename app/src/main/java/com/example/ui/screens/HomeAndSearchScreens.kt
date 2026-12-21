@@ -30,19 +30,32 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +78,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.model.DownloadStatus
+import com.example.model.DownloadedTrack
+import com.example.model.LibrarySection
+import com.example.model.SearchSourceFilter
+import com.example.model.SwaraPlaylist
 import com.example.model.SwaraTrack
 import com.example.ui.components.BindLiquidGlassScroll
 import com.example.ui.components.GlassPillButton
@@ -72,9 +90,12 @@ import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.RecentSquareCard
 import com.example.ui.components.SwaraTrackRow
 import com.example.ui.theme.SwaraBackground
+import com.example.ui.theme.SwaraForestAccent
+import com.example.ui.theme.SwaraForestMuted
 import com.example.ui.theme.SwaraGlassBorder
 import com.example.ui.theme.SwaraGlassBorderBright
 import com.example.ui.theme.SwaraGlassSurface
+import com.example.ui.theme.SwaraSheetBackground
 import com.example.ui.theme.SwaraTextMuted
 import com.example.ui.theme.SwaraTextPrimary
 import com.example.ui.theme.SwaraTextSecondary
@@ -179,6 +200,7 @@ fun SwaraInstantSearchBar(
 @Composable
 fun HomeScreen(
     searchQuery: String,
+    searchSourceFilter: SearchSourceFilter = SearchSourceFilter.ALL,
     searchResults: List<SwaraTrack>,
     isSearching: Boolean,
     searchError: String?,
@@ -190,6 +212,7 @@ fun HomeScreen(
     currentTrack: SwaraTrack?,
     likedUrls: Set<String>,
     onSearchQueryChange: (String) -> Unit,
+    onSelectSourceFilter: (SearchSourceFilter) -> Unit = {},
     onSearchSubmit: () -> Unit,
     onRetryDiscovery: () -> Unit,
     onPlayTrack: (SwaraTrack, List<SwaraTrack>) -> Unit,
@@ -235,9 +258,9 @@ fun HomeScreen(
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color(0x990D0D10),
-                                        Color(0x550D0D10),
-                                        Color(0xCC0D0D10),
+                                        SwaraBackground.copy(alpha = 0.62f),
+                                        SwaraBackground.copy(alpha = 0.34f),
+                                        SwaraBackground.copy(alpha = 0.82f),
                                         SwaraBackground,
                                     )
                                 )
@@ -329,6 +352,16 @@ fun HomeScreen(
         }
 
         if (searchQuery.isNotBlank()) {
+            item(key = "home_source_filters", contentType = "chips") {
+                SourceFilterChipRow(
+                    selectedFilter = searchSourceFilter,
+                    onSelectFilter = onSelectSourceFilter,
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                )
+            }
             // Instant Search Results on Home
             SearchResultSection(
                 isSearching = isSearching,
@@ -467,12 +500,14 @@ fun HomeScreen(
 @Composable
 fun SearchScreen(
     searchQuery: String,
+    searchSourceFilter: SearchSourceFilter = SearchSourceFilter.ALL,
     searchResults: List<SwaraTrack>,
     isSearching: Boolean,
     searchError: String?,
     currentTrack: SwaraTrack?,
     likedUrls: Set<String>,
     onSearchQueryChange: (String) -> Unit,
+    onSelectSourceFilter: (SearchSourceFilter) -> Unit = {},
     onSearchSubmit: () -> Unit,
     onPlayTrack: (SwaraTrack, List<SwaraTrack>) -> Unit,
     onToggleLike: (SwaraTrack) -> Unit,
@@ -495,22 +530,28 @@ fun SearchScreen(
             Column(
                 modifier = Modifier
                     .widthIn(max = 600.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
                     text = "Search",
                     style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                     color = SwaraTextPrimary,
+                    modifier = Modifier.padding(horizontal = 20.dp),
                 )
                 SwaraInstantSearchBar(
                     query = searchQuery,
                     onQueryChange = onSearchQueryChange,
                     onSubmit = onSearchSubmit,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+                SourceFilterChipRow(
+                    selectedFilter = searchSourceFilter,
+                    onSelectFilter = onSelectSourceFilter,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
         }
 
         if (searchQuery.isBlank()) {
@@ -544,7 +585,7 @@ fun SearchScreen(
                     Spacer(modifier = Modifier.height(24.dp))
                     EmptyOrErrorCard(
                         title = "Full-length music across providers",
-                        subtitle = "Cari lagu dari YouTube & Audius dalam satu daftar penuh — tanpa preview 30 detik.",
+                        subtitle = "Cari lagu dari Monochrome, YouTube Music, Audius, dan Musik Lokal dengan filter sumber di atas.",
                         icon = Icons.Rounded.Headphones,
                         modifier = Modifier.padding(horizontal = 20.dp),
                     )
@@ -569,14 +610,29 @@ fun SearchScreen(
 fun LibraryScreen(
     likedTracks: List<SwaraTrack>,
     recentlyPlayed: List<SwaraTrack>,
+    playlists: List<SwaraPlaylist>,
+    localTracks: List<SwaraTrack>,
+    hasAudioPermission: Boolean,
+    downloads: List<DownloadedTrack>,
+    downloadedUrls: Set<String>,
+    selectedSection: LibrarySection,
     currentTrack: SwaraTrack?,
     likedUrls: Set<String>,
+    onSelectSection: (LibrarySection) -> Unit,
     onPlayTrack: (SwaraTrack, List<SwaraTrack>) -> Unit,
     onToggleLike: (SwaraTrack) -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onOpenPlaylist: (SwaraPlaylist) -> Unit,
+    onRequestLocalPermission: () -> Unit,
+    onRefreshLocalMusic: () -> Unit,
+    onRetryDownload: (SwaraTrack) -> Unit,
+    onDeleteDownload: (String) -> Unit,
     bottomInsetPadding: Int,
 ) {
     val listState = rememberLazyListState()
     BindLiquidGlassScroll(listState)
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
 
     LazyColumn(
         state = listState,
@@ -589,100 +645,487 @@ fun LibraryScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item(key = "library_title", contentType = "header") {
-            Text(
-                text = "Library",
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                color = SwaraTextPrimary,
+            Row(
                 modifier = Modifier
                     .widthIn(max = 600.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Library",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    color = SwaraTextPrimary,
+                )
+                if (selectedSection == LibrarySection.PLAYLISTS) {
+                    GlassPillButton(
+                        text = "Playlist baru",
+                        onClick = { showCreateDialog = true },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = SwaraTextPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        modifier = Modifier.testTag("library_new_playlist_button"),
+                    )
+                } else if (selectedSection == LibrarySection.LOCAL && hasAudioPermission) {
+                    IconButton(
+                        onClick = onRefreshLocalMusic,
+                        modifier = Modifier.minimumInteractiveComponentSize(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Pindai ulang musik lokal",
+                            tint = SwaraTextPrimary,
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(14.dp))
         }
 
-        item(key = "liked_header", contentType = "header") {
-            SectionHeader(
-                title = "Liked songs (${likedTracks.size})",
+        item(key = "library_filter_chips", contentType = "chips") {
+            LazyRow(
                 modifier = Modifier
                     .widthIn(max = 600.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-            )
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(LibrarySection.entries, key = { it.name }) { section ->
+                    val selected = section == selectedSection
+                    Surface(
+                        onClick = { onSelectSection(section) },
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) SwaraForestAccent else Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) SwaraForestAccent else SwaraGlassBorderBright,
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("library_tab_${section.name.lowercase()}"),
+                    ) {
+                        Text(
+                            text = section.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (selected) SwaraBackground else SwaraTextPrimary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
         }
 
-        if (likedTracks.isEmpty()) {
-            item(key = "liked_empty", contentType = "status") {
-                EmptyOrErrorCard(
-                    title = "Belum ada lagu favorit",
-                    subtitle = "Ketuk ikon hati di lagu mana pun untuk menyimpannya di sini.",
-                    icon = Icons.Rounded.Favorite,
-                    modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                )
+        when (selectedSection) {
+            LibrarySection.LIKED -> {
+                item(key = "liked_header", contentType = "header") {
+                    SectionHeader(
+                        title = "Disukai (${likedTracks.size})",
+                        modifier = Modifier
+                            .widthIn(max = 600.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+                if (likedTracks.isEmpty()) {
+                    item(key = "liked_empty", contentType = "status") {
+                        EmptyOrErrorCard(
+                            title = "Belum ada lagu favorit",
+                            subtitle = "Ketuk ikon hati di lagu mana pun untuk menyimpannya di sini.",
+                            icon = Icons.Rounded.Favorite,
+                            modifier = Modifier
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    items(
+                        items = likedTracks,
+                        key = { "liked_${it.videoUrl}" },
+                        contentType = { "track_row" },
+                    ) { track ->
+                        SwaraTrackRow(
+                            track = track,
+                            isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
+                            isLiked = likedUrls.contains(track.videoUrl),
+                            isDownloaded = downloadedUrls.contains(track.videoUrl),
+                            onClick = { onPlayTrack(track, likedTracks) },
+                            onToggleLike = { onToggleLike(track) },
+                            modifier = Modifier
+                                .animateItem()
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 5.dp),
+                        )
+                    }
+                }
             }
-        } else {
-            items(
-                items = likedTracks,
-                key = { "liked_${it.videoUrl}" },
-                contentType = { "track_row" },
-            ) { track ->
-                SwaraTrackRow(
-                    track = track,
-                    isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
-                    isLiked = likedUrls.contains(track.videoUrl),
-                    onClick = { onPlayTrack(track, likedTracks) },
-                    onToggleLike = { onToggleLike(track) },
-                    modifier = Modifier
-                        .animateItem()
-                        .widthIn(max = 600.dp)
-                        .padding(horizontal = 20.dp, vertical = 5.dp),
-                )
-            }
-        }
 
-        item(key = "history_header", contentType = "header") {
-            Spacer(modifier = Modifier.height(18.dp))
-            SectionHeader(
-                title = "Listening history",
-                modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-            )
-        }
+            LibrarySection.PLAYLISTS -> {
+                item(key = "playlists_header", contentType = "header") {
+                    SectionHeader(
+                        title = "Playlist (${playlists.size})",
+                        modifier = Modifier
+                            .widthIn(max = 600.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+                if (playlists.isEmpty()) {
+                    item(key = "playlists_empty", contentType = "status") {
+                        EmptyOrErrorCard(
+                            title = "Belum ada playlist",
+                            subtitle = "Buat playlist lokal untuk mengelompokkan lagu favorit Anda.",
+                            icon = Icons.Rounded.LibraryMusic,
+                            actionLabel = "Buat playlist",
+                            onAction = { showCreateDialog = true },
+                            modifier = Modifier
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    items(
+                        items = playlists,
+                        key = { "playlist_${it.id}" },
+                        contentType = { "playlist_card" },
+                    ) { playlist ->
+                        LiquidGlassCard(
+                            modifier = Modifier
+                                .widthIn(max = 600.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 5.dp)
+                                .testTag("playlist_card_${playlist.id}"),
+                            shape = RoundedCornerShape(18.dp),
+                            onClick = { onOpenPlaylist(playlist) },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(SwaraForestMuted),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val cover = playlist.tracks.firstOrNull()?.thumbnailUrl.orEmpty()
+                                    if (cover.isNotBlank()) {
+                                        AsyncImage(
+                                            model = cover,
+                                            contentDescription = playlist.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.matchParentSize(),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LibraryMusic,
+                                            contentDescription = null,
+                                            tint = SwaraForestAccent,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = playlist.name,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = SwaraTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${playlist.tracks.size} lagu • tersimpan di perangkat",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SwaraTextSecondary,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Buka playlist",
+                                    tint = SwaraForestAccent,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
-        if (recentlyPlayed.isEmpty()) {
-            item(key = "history_empty", contentType = "status") {
-                EmptyOrErrorCard(
-                    title = "Riwayat masih kosong",
-                    subtitle = "Lagu yang Anda putar akan muncul di sini agar mudah diputar ulang.",
-                    icon = Icons.Rounded.History,
-                    modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                )
+            LibrarySection.LOCAL -> {
+                item(key = "local_header", contentType = "header") {
+                    SectionHeader(
+                        title = "Musik di perangkat (${localTracks.size})",
+                        modifier = Modifier
+                            .widthIn(max = 600.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+                if (!hasAudioPermission) {
+                    item(key = "local_permission", contentType = "status") {
+                        EmptyOrErrorCard(
+                            title = "Akses musik lokal diperlukan",
+                            subtitle = "Izinkan Swara membaca file audio di perangkat Anda melalui MediaStore.",
+                            icon = Icons.Rounded.FolderOpen,
+                            actionLabel = "Izinkan akses",
+                            onAction = onRequestLocalPermission,
+                            modifier = Modifier
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                    }
+                } else if (localTracks.isEmpty()) {
+                    item(key = "local_empty", contentType = "status") {
+                        EmptyOrErrorCard(
+                            title = "Tidak ada file musik ditemukan",
+                            subtitle = "Simpan file audio di folder Music/Download lalu ketuk pindai ulang.",
+                            icon = Icons.Rounded.FolderOpen,
+                            actionLabel = "Pindai ulang",
+                            onAction = onRefreshLocalMusic,
+                            modifier = Modifier
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    items(
+                        items = localTracks,
+                        key = { "local_${it.videoUrl}" },
+                        contentType = { "track_row" },
+                    ) { track ->
+                        SwaraTrackRow(
+                            track = track,
+                            isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
+                            isLiked = likedUrls.contains(track.videoUrl),
+                            onClick = { onPlayTrack(track, localTracks) },
+                            onToggleLike = { onToggleLike(track) },
+                            modifier = Modifier
+                                .animateItem()
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 5.dp),
+                        )
+                    }
+                }
             }
-        } else {
-            items(
-                items = recentlyPlayed,
-                key = { "history_${it.videoUrl}" },
-                contentType = { "track_row" },
-            ) { track ->
-                SwaraTrackRow(
-                    track = track,
-                    isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
-                    isLiked = likedUrls.contains(track.videoUrl),
-                    onClick = { onPlayTrack(track, recentlyPlayed) },
-                    onToggleLike = { onToggleLike(track) },
-                    modifier = Modifier
-                        .animateItem()
-                        .widthIn(max = 600.dp)
-                        .padding(horizontal = 20.dp, vertical = 5.dp),
-                )
+
+            LibrarySection.DOWNLOADS -> {
+                item(key = "downloads_header", contentType = "header") {
+                    SectionHeader(
+                        title = "Download offline (${downloads.size})",
+                        modifier = Modifier
+                            .widthIn(max = 600.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+                if (downloads.isEmpty()) {
+                    item(key = "downloads_empty", contentType = "status") {
+                        EmptyOrErrorCard(
+                            title = "Belum ada lagu offline",
+                            subtitle = "Unduh lagu sumber terbuka (Audius) dari menu titik tiga di Now Playing untuk diputar tanpa internet.",
+                            icon = Icons.Rounded.Download,
+                            modifier = Modifier
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    val completedQueue = downloads
+                        .filter { it.status == DownloadStatus.COMPLETED }
+                        .map { it.track }
+                    items(
+                        items = downloads,
+                        key = { "dl_${it.track.videoUrl}" },
+                        contentType = { "download_row" },
+                    ) { item ->
+                        LiquidGlassCard(
+                            modifier = Modifier
+                                .widthIn(max = 600.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 5.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            onClick = {
+                                if (item.status == DownloadStatus.COMPLETED) {
+                                    onPlayTrack(item.track, completedQueue.ifEmpty { listOf(item.track) })
+                                }
+                            },
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    AsyncImage(
+                                        model = item.track.thumbnailUrl,
+                                        contentDescription = item.track.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color.White.copy(alpha = 0.08f)),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.track.title,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = SwaraTextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val sizeMb = item.fileSizeBytes / (1024f * 1024f)
+                                        val statusText = when (item.status) {
+                                            DownloadStatus.DOWNLOADING -> "Mengunduh ${item.progressPercent}%…"
+                                            DownloadStatus.COMPLETED -> "Offline siap • %.1f MB".format(sizeMb)
+                                            DownloadStatus.FAILED -> item.errorMessage ?: "Gagal mengunduh"
+                                            DownloadStatus.IDLE -> "Menunggu…"
+                                        }
+                                        Text(
+                                            text = statusText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (item.status == DownloadStatus.COMPLETED) {
+                                                SwaraForestAccent
+                                            } else {
+                                                SwaraTextSecondary
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (item.status == DownloadStatus.FAILED) {
+                                        IconButton(onClick = { onRetryDownload(item.track) }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = "Coba unduh lagi",
+                                                tint = SwaraForestAccent,
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { onDeleteDownload(item.track.videoUrl) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Hapus file offline",
+                                            tint = SwaraTextMuted,
+                                        )
+                                    }
+                                }
+                                if (item.status == DownloadStatus.DOWNLOADING) {
+                                    LinearProgressIndicator(
+                                        progress = { (item.progressPercent / 100f).coerceIn(0f, 1f) },
+                                        color = SwaraForestAccent,
+                                        trackColor = Color.White.copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(50)),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            LibrarySection.HISTORY -> {
+                item(key = "history_header", contentType = "header") {
+                    SectionHeader(
+                        title = "Riwayat putar (${recentlyPlayed.size})",
+                        modifier = Modifier
+                            .widthIn(max = 600.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+                if (recentlyPlayed.isEmpty()) {
+                    item(key = "history_empty", contentType = "status") {
+                        EmptyOrErrorCard(
+                            title = "Riwayat masih kosong",
+                            subtitle = "Lagu yang Anda putar akan muncul di sini agar mudah diputar ulang.",
+                            icon = Icons.Rounded.History,
+                            modifier = Modifier
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    items(
+                        items = recentlyPlayed,
+                        key = { "history_${it.videoUrl}" },
+                        contentType = { "track_row" },
+                    ) { track ->
+                        SwaraTrackRow(
+                            track = track,
+                            isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
+                            isLiked = likedUrls.contains(track.videoUrl),
+                            isDownloaded = downloadedUrls.contains(track.videoUrl),
+                            onClick = { onPlayTrack(track, recentlyPlayed) },
+                            onToggleLike = { onToggleLike(track) },
+                            modifier = Modifier
+                                .animateItem()
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 5.dp),
+                        )
+                    }
+                }
             }
         }
+    }
+
+    if (showCreateDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            containerColor = SwaraSheetBackground,
+            title = { Text("Buat playlist baru", color = SwaraTextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    placeholder = { Text("Contoh: Favorit Malam") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SwaraForestAccent,
+                        unfocusedBorderColor = SwaraGlassBorderBright,
+                        focusedTextColor = SwaraTextPrimary,
+                        unfocusedTextColor = SwaraTextPrimary,
+                        cursorColor = SwaraForestAccent,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = newPlaylistName.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onCreatePlaylist(trimmed)
+                            newPlaylistName = ""
+                        }
+                        showCreateDialog = false
+                    },
+                ) {
+                    Text("Buat", color = SwaraForestAccent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) {
+                    Text("Batal", color = SwaraTextSecondary)
+                }
+            },
+        )
     }
 }
 
@@ -750,6 +1193,82 @@ private fun androidx.compose.foundation.lazy.LazyListScope.SearchResultSection(
                         .animateItem()
                         .widthIn(max = 600.dp)
                         .padding(horizontal = 20.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceFilterChipRow(
+    selectedFilter: SearchSourceFilter,
+    onSelectFilter: (SearchSourceFilter) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyRow(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(SearchSourceFilter.entries, key = { it.name }) { filter ->
+            val selected = filter == selectedFilter
+            Surface(
+                onClick = { onSelectFilter(filter) },
+                shape = RoundedCornerShape(50),
+                color = if (selected) SwaraForestAccent else Color.White.copy(alpha = 0.08f),
+                border = BorderStroke(
+                    1.dp,
+                    if (selected) SwaraForestAccent else SwaraGlassBorderBright,
+                ),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("search_filter_${filter.name.lowercase()}"),
+            ) {
+                Text(
+                    text = filter.label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    ),
+                    color = if (selected) SwaraBackground else SwaraTextPrimary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceFilterChipRow(
+    selectedFilter: SearchSourceFilter,
+    onSelectFilter: (SearchSourceFilter) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyRow(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(SearchSourceFilter.entries, key = { it.name }) { filter ->
+            val selected = filter == selectedFilter
+            Surface(
+                onClick = { onSelectFilter(filter) },
+                shape = RoundedCornerShape(50),
+                color = if (selected) SwaraForestAccent else Color.White.copy(alpha = 0.08f),
+                border = BorderStroke(
+                    1.dp,
+                    if (selected) SwaraForestAccent else SwaraGlassBorderBright,
+                ),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("search_filter_${filter.name.lowercase()}"),
+            ) {
+                Text(
+                    text = filter.label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    ),
+                    color = if (selected) SwaraBackground else SwaraTextPrimary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                 )
             }
         }

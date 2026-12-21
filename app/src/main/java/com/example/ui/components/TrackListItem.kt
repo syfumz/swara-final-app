@@ -34,6 +34,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.model.SwaraTrack
+import com.example.model.TrackProvider
+import com.example.ui.theme.SwaraForestAccent
+import com.example.ui.theme.SwaraForestMuted
 import com.example.ui.theme.SwaraGlassBorder
 import com.example.ui.theme.SwaraGlassSurface
 import com.example.ui.theme.SwaraHeartRed
@@ -49,6 +52,7 @@ fun SwaraTrackRow(
     onClick: () -> Unit,
     onToggleLike: () -> Unit,
     modifier: Modifier = Modifier,
+    isDownloaded: Boolean = false,
 ) {
     LiquidGlassCard(
         modifier = modifier
@@ -139,18 +143,40 @@ fun SwaraTrackRow(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = track.sourceBadgeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SwaraTextSecondary,
-                        maxLines = 1,
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val isMonochrome = track.provider == TrackProvider.MONOCHROME
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (isMonochrome) SwaraForestMuted else Color.White.copy(alpha = 0.08f)
+                            )
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = track.sourceBadgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isMonochrome) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isMonochrome) SwaraForestAccent else SwaraTextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                    if (isDownloaded) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(SwaraForestMuted)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "Offline",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SwaraForestAccent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
 

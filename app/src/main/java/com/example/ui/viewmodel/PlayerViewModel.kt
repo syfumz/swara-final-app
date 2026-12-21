@@ -15,12 +15,21 @@ import com.example.SwaraApplication
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.TrackActivityDoc
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.local.DownloadStartResult
 import com.example.model.ActivePlayerKind
+import com.example.model.AudioSourcePriority
+import com.example.model.DownloadStatus
+import com.example.model.DownloadedTrack
+import com.example.model.LibrarySection
 import com.example.model.LiquidGlassIntensity
+import com.example.model.MonochromeCloudflareChallenge
+import com.example.model.MusicBrainzMetadata
 import com.example.model.NowPlayingMediaMode
 import com.example.model.PlaybackEngineMode
 import com.example.model.RepeatModeState
+import com.example.model.SearchSourceFilter
 import com.example.model.StreamMetadata
+import com.example.model.SwaraPlaylist
 import com.example.model.SwaraTrack
 import com.example.model.SyncedLyricsResult
 import com.example.model.TrackProvider
@@ -77,6 +86,7 @@ data class PlayerUiState(
     val queue: List<SwaraTrack> = emptyList(),
     val currentIndex: Int = -1,
     val searchQuery: String = "",
+    val searchSourceFilter: SearchSourceFilter = SearchSourceFilter.ALL,
     val searchResults: List<SwaraTrack> = emptyList(),
     val isSearching: Boolean = false,
     val searchError: String? = null,
@@ -91,8 +101,13 @@ data class PlayerUiState(
     val isLoadingAlternatives: Boolean = false,
     val alternativesError: String? = null,
     val engineMode: PlaybackEngineMode = PlaybackEngineMode.AUTO,
+    val audioSourcePriority: AudioSourcePriority = AudioSourcePriority.AUTO,
     val customProxyUrl: String = "",
     val customProxyError: String? = null,
+    val customMonochromeUrl: String = "",
+    val customMonochromeError: String? = null,
+    val cloudflareChallenge: MonochromeCloudflareChallenge? = null,
+    val isRecheckingCloudflare: Boolean = false,
     val autoSkipUnavailable: Boolean = true,
     val glassIntensity: LiquidGlassIntensity = LiquidGlassIntensity.BALANCED,
     val openAlternativesSignal: Int = 0,
@@ -118,6 +133,16 @@ data class PlayerUiState(
     val videoStreamError: String? = null,
     val isShuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
+    val playbackSpeed: Float = 1.0f,
+    val librarySection: LibrarySection = LibrarySection.LIKED,
+    val hasAudioPermission: Boolean = false,
+    val localTracks: List<SwaraTrack> = emptyList(),
+    val musicBrainzInfo: MusicBrainzMetadata? = null,
+    val isQueueSheetOpen: Boolean = false,
+    val isAudioSettingsOpen: Boolean = false,
+    val isAmbientModeOpen: Boolean = false,
+    val playlistPickerTrack: SwaraTrack? = null,
+    val selectedPlaylistId: Long? = null,
 ) {
     val nextTrack: SwaraTrack?
         get() {
@@ -139,9 +164,13 @@ class PlayerViewModel(
 ) : ViewModel() {
 
     val sessionManager = app.sessionManager
+    private val monochromeRepository = app.monochromeRepository
     private val youtubeRepository = app.youtubeRepository
     private val lyricsRepository = app.lyricsRepository
     private val localRepository = app.localRepository
+    private val downloadManager = app.downloadManager
+    private val localMusicScanner = app.localMusicScanner
+    private val musicBrainzClient = app.musicBrainzClient
     private val cloudRepository = app.cloudRepository
     private val auth: FirebaseAuth? = app.firebaseAuth
 
@@ -152,7 +181,9 @@ class PlayerViewModel(
     private val _uiState = MutableStateFlow(
         PlayerUiState(
             engineMode = sessionManager.engineMode.value,
+            audioSourcePriority = sessionManager.audioSourcePriority.value,
             customProxyUrl = sessionManager.customProxyUrl.value,
+            customMonochromeUrl = sessionManager.customMonochromeUrl.value,
             autoSkipUnavailable = sessionManager.autoSkipUnavailable.value,
             glassIntensity = sessionManager.glassIntensity.value,
             isYouTubeSignedIn = sessionManager.isSignedIn.value,
@@ -238,12 +269,27 @@ class PlayerViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
+    val playlists: StateFlow<List<SwaraPlaylist>> = localRepository.playlists
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloads: StateFlow<List<DownloadedTrack>> = localRepository.downloads
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloadedUrls: StateFlow<Set<String>> = downloads
+        .map { list ->
+            list.filter { it.status == DownloadStatus.COMPLETED }
+                .mapTo(mutableSetOf()) { it.track.videoUrl }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var progressJob: Job? = null
     private var playJob: Job? = null
     private var videoJob: Job? = null
+    private var bufferingWatchdogJob: Job? = null
     private var lyricsJob: Job? = null
+    private var musicBrainzJob: Job? = null
     private var searchJob: Job? = null
     private var bannerJob: Job? = null
     private var profileJob: Job? = null
@@ -251,6 +297,10 @@ class PlayerViewModel(
     private var lastHandledUid: String? = null
     private var lastLocalEngineChangeMs: Long = 0L
     private var attemptedDirectEngines = mutableSetOf<PlaybackEngineMode>()
+    private var failedInnerTubeProfiles = mutableSetOf<String>()
+    private var innerTubeRetryCount: Int = 0
+    private var monochromeStreamRefreshedOnce: Boolean = false
+    private var awaitingCloudflareReturn: Boolean = false
     private var consecutiveAutoSkips: Int = 0
 
     private val embeddedListener = object : EmbeddedYouTubeListener {
@@ -321,11 +371,13 @@ class PlayerViewModel(
             if (_uiState.value.activePlayerKind != ActivePlayerKind.EXOPLAYER) return
             if (isPlaying) {
                 consecutiveAutoSkips = 0
+                cancelBufferingWatchdog()
             }
             _uiState.update {
                 it.copy(
                     isPlaying = isPlaying,
                     playbackError = if (isPlaying) null else it.playbackError,
+                    statusBanner = if (isPlaying && it.statusBanner?.startsWith("Mencoba ") == true) null else it.statusBanner,
                 )
             }
         }
@@ -335,9 +387,11 @@ class PlayerViewModel(
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
                     _uiState.update { it.copy(isBuffering = true) }
+                    startBufferingWatchdog()
                 }
                 Player.STATE_READY -> {
                     consecutiveAutoSkips = 0
+                    cancelBufferingWatchdog()
                     val controllerDuration = mediaController?.duration?.takeIf { it > 0 } ?: 0L
                     _uiState.update { state ->
                         val fallbackDuration = (state.currentTrack?.durationSeconds ?: 0L) * 1000L
@@ -348,27 +402,52 @@ class PlayerViewModel(
                     }
                 }
                 Player.STATE_ENDED -> {
+                    cancelBufferingWatchdog()
                     _uiState.update { it.copy(isBuffering = false, isPlaying = false) }
                     handleTrackEnded()
                 }
                 Player.STATE_IDLE -> {
+                    cancelBufferingWatchdog()
                     _uiState.update { it.copy(isBuffering = false) }
                 }
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            cancelBufferingWatchdog()
             val state = _uiState.value
             if (state.activePlayerKind != ActivePlayerKind.EXOPLAYER) return
 
             val currentTrack = state.currentTrack
             val currentSource = state.streamMetadata?.extractionSource.orEmpty()
+            val isMonochromePlayback = currentSource.contains("Monochrome", ignoreCase = true)
+
+            if (isMonochromePlayback && currentTrack != null && !monochromeStreamRefreshedOnce) {
+                monochromeStreamRefreshedOnce = true
+                showTransientBanner("URL stream Monochrome kedaluwarsa • mengambil ulang…", durationMs = 4_500L)
+                _uiState.update { it.copy(isExtractingStream = true, isBuffering = true, playbackError = null) }
+                extractAndPlay(
+                    track = if (state.streamMetadata?.videoUrl?.contains("monochrome.") == true) {
+                        currentTrack.copy(videoUrl = state.streamMetadata.videoUrl)
+                    } else {
+                        currentTrack
+                    },
+                    mode = state.engineMode,
+                    skipEngines = emptySet(),
+                    bypassPriorityRouting = true,
+                )
+                return
+            }
+
             val failedEngine = resolveEngineFromSource(currentSource)
 
             if (state.engineMode == PlaybackEngineMode.AUTO && currentTrack != null && failedEngine != null) {
-                attemptedDirectEngines.add(failedEngine)
-                showTransientBanner("Switching to fallback player...")
-                retryExtractionWithAutoFallback(currentTrack)
+                handleDirectStreamFailure(
+                    track = currentTrack,
+                    failedEngine = failedEngine,
+                    failedSource = currentSource,
+                    isStall = false,
+                )
                 return
             }
 
@@ -551,6 +630,21 @@ class PlayerViewModel(
                 _uiState.update { it.copy(autoSkipUnavailable = enabled) }
             }
         }
+        viewModelScope.launch {
+            sessionManager.audioSourcePriority.collect { priority ->
+                _uiState.update { it.copy(audioSourcePriority = priority) }
+            }
+        }
+        viewModelScope.launch {
+            sessionManager.customMonochromeUrl.collect { url ->
+                _uiState.update { it.copy(customMonochromeUrl = url) }
+            }
+        }
+        viewModelScope.launch {
+            monochromeRepository.cloudflareChallenge.collect { challenge ->
+                _uiState.update { it.copy(cloudflareChallenge = challenge) }
+            }
+        }
     }
 
     private fun connectToMediaService() {
@@ -562,6 +656,7 @@ class PlayerViewModel(
                 runCatching { future.get() }.onSuccess { controller ->
                     mediaController = controller
                     controller.volume = _uiState.value.volume.coerceIn(0f, 1f)
+                    controller.setPlaybackSpeed(_uiState.value.playbackSpeed)
                     controller.addListener(playerListener)
                     if (_uiState.value.activePlayerKind == ActivePlayerKind.EXOPLAYER) {
                         _uiState.update {
@@ -678,6 +773,17 @@ class PlayerViewModel(
         }
     }
 
+    fun selectSearchSourceFilter(filter: SearchSourceFilter) {
+        _uiState.update { it.copy(searchSourceFilter = filter, searchError = null) }
+        val query = _uiState.value.searchQuery
+        if (query.isNotBlank()) {
+            searchJob?.cancel()
+            searchJob = viewModelScope.launch {
+                executeSearch(query)
+            }
+        }
+    }
+
     fun submitSearch(query: String = _uiState.value.searchQuery) {
         searchJob?.cancel()
         if (query.isBlank()) return
@@ -687,22 +793,33 @@ class PlayerViewModel(
     }
 
     private suspend fun executeSearch(query: String) {
+        val filter = _uiState.value.searchSourceFilter
         _uiState.update { it.copy(isSearching = true, searchError = null) }
-        youtubeRepository.searchAllProviders(query)
+        youtubeRepository.searchByFilter(
+            query = query,
+            filter = filter,
+            localTracks = _uiState.value.localTracks,
+        )
             .onSuccess { results ->
+                val emptyNote = if (results.isEmpty() && filter == SearchSourceFilter.MONOCHROME) {
+                    "Tidak ada hasil dari Monochrome. Coba kata kunci lain atau sumber berbeda."
+                } else {
+                    null
+                }
                 _uiState.update {
                     it.copy(
                         searchResults = results,
                         isSearching = false,
-                        searchError = null,
+                        searchError = emptyNote,
                     )
                 }
             }
             .onFailure { err ->
                 _uiState.update {
                     it.copy(
+                        searchResults = emptyList(),
                         isSearching = false,
-                        searchError = err.localizedMessage ?: "Search failed. Check your connection.",
+                        searchError = err.localizedMessage ?: "Pencarian gagal. Periksa koneksi internet Anda.",
                     )
                 }
             }
@@ -741,7 +858,11 @@ class PlayerViewModel(
         val index = activeQueue.indexOfFirst { it.videoUrl == track.videoUrl }.coerceAtLeast(0)
         val modeToUse = overrideMode ?: _uiState.value.engineMode
         attemptedDirectEngines.clear()
+        failedInnerTubeProfiles.clear()
+        innerTubeRetryCount = 0
+        monochromeStreamRefreshedOnce = false
         videoJob?.cancel()
+        cancelBufferingWatchdog()
         val keepVideoMode = _uiState.value.mediaMode == NowPlayingMediaMode.VIDEO &&
             track.provider == TrackProvider.YOUTUBE
 
@@ -769,7 +890,7 @@ class PlayerViewModel(
             localRepository.recordPlay(track)
             val uid = _currentUserId.value
             val repo = cloudRepository
-            if (uid != null && repo != null) {
+            if (uid != null && repo != null && track.provider != TrackProvider.LOCAL) {
                 repo.recordPlay(uid, track)
                     .onFailure { err ->
                         _uiState.update { it.copy(syncError = err.message) }
@@ -777,14 +898,50 @@ class PlayerViewModel(
             }
         }
 
+        _uiState.update { it.copy(musicBrainzInfo = null) }
         fetchLyricsForTrack(track)
+        enrichWithMusicBrainz(track)
         extractAndPlay(track, modeToUse, emptySet())
         if (keepVideoMode) {
             fetchVideoOverlayForTrack(track)
         }
     }
 
-    private fun retryExtractionWithAutoFallback(track: SwaraTrack) {
+    private fun handleDirectStreamFailure(
+        track: SwaraTrack,
+        failedEngine: PlaybackEngineMode,
+        failedSource: String,
+        isStall: Boolean,
+    ) {
+        if (failedEngine == PlaybackEngineMode.INNERTUBE && innerTubeRetryCount < MAX_INNERTUBE_PROFILE_RETRIES) {
+            val failedProfile = failedSource.substringAfter("•", "").trim()
+            if (failedProfile.isNotEmpty()) {
+                failedInnerTubeProfiles.add(failedProfile)
+            }
+            innerTubeRetryCount++
+            val label = if (isStall) {
+                "Stream lambat • mencoba profil InnerTube lain…"
+            } else {
+                "Mencoba profil InnerTube / M4A lain…"
+            }
+            showTransientBanner(label, durationMs = 5_000L)
+            retryExtractionWithAutoFallback(track, preferM4a = true)
+            return
+        }
+
+        attemptedDirectEngines.add(failedEngine)
+        showTransientBanner(
+            if (isStall) "Stream lambat • beralih ke engine cadangan…"
+            else "Beralih ke engine cadangan…",
+            durationMs = 5_000L,
+        )
+        retryExtractionWithAutoFallback(track, preferM4a = false)
+    }
+
+    private fun retryExtractionWithAutoFallback(
+        track: SwaraTrack,
+        preferM4a: Boolean = false,
+    ) {
         val skipSnapshot = attemptedDirectEngines.toSet()
         _uiState.update {
             it.copy(
@@ -793,21 +950,212 @@ class PlayerViewModel(
                 playbackError = null,
             )
         }
-        extractAndPlay(track, PlaybackEngineMode.AUTO, skipSnapshot)
+        extractAndPlay(
+            track = track,
+            mode = PlaybackEngineMode.AUTO,
+            skipEngines = skipSnapshot,
+            excludeInnerTubeProfiles = failedInnerTubeProfiles.toSet(),
+            preferM4a = preferM4a,
+        )
     }
 
     private fun extractAndPlay(
         track: SwaraTrack,
         mode: PlaybackEngineMode,
         skipEngines: Set<PlaybackEngineMode>,
+        excludeInnerTubeProfiles: Set<String> = emptySet(),
+        preferM4a: Boolean = false,
+        bypassPriorityRouting: Boolean = false,
     ) {
         playJob?.cancel()
         playJob = viewModelScope.launch {
+            // 1) Instant offline playback for downloaded open-source tracks
+            val offlineFile = downloadManager.getLocalFileIfReady(track.videoUrl)
+            if (offlineFile != null) {
+                val offlineMeta = StreamMetadata(
+                    streamUrl = Uri.fromFile(offlineFile).toString(),
+                    codec = ".MP3",
+                    badgeCodec = "OFFLINE",
+                    sampleRate = "44.1 kHz",
+                    badgeSampleRate = "Offline",
+                    bitrate = "Lokal",
+                    bitrateKbps = 0,
+                    channelType = "Stereo",
+                    containerFormat = "File Offline (${offlineFile.name})",
+                    sourceId = track.videoId,
+                    videoUrl = track.videoUrl,
+                    itag = 0,
+                    extractionSource = "Offline • Tersimpan",
+                    playerKind = ActivePlayerKind.EXOPLAYER,
+                    sourceLabel = "LOCAL",
+                )
+                _uiState.update {
+                    it.copy(
+                        streamMetadata = offlineMeta,
+                        isExtractingStream = false,
+                    )
+                }
+                startStreamPlayback(track, offlineMeta)
+                return@launch
+            }
+
+            // 2) Direct local MediaStore playback (content:// or file://)
+            if (track.provider == TrackProvider.LOCAL) {
+                val localMeta = StreamMetadata(
+                    streamUrl = track.directStreamUrl ?: track.videoUrl,
+                    codec = "Audio",
+                    badgeCodec = "LOCAL",
+                    sampleRate = "",
+                    badgeSampleRate = "Perangkat",
+                    bitrate = "File lokal",
+                    bitrateKbps = 0,
+                    channelType = "Stereo",
+                    containerFormat = "MediaStore Audio",
+                    sourceId = track.videoId,
+                    videoUrl = track.videoUrl,
+                    itag = 0,
+                    extractionSource = "Musik Lokal",
+                    playerKind = ActivePlayerKind.EXOPLAYER,
+                    sourceLabel = "LOCAL",
+                )
+                _uiState.update {
+                    it.copy(
+                        streamMetadata = localMeta,
+                        isExtractingStream = false,
+                    )
+                }
+                startStreamPlayback(track, localMeta)
+                return@launch
+            }
+
+            val priority = _uiState.value.audioSourcePriority
+
+            // 3) Respect AudioSourcePriority without silently swapping to a different song
+            if (!bypassPriorityRouting && skipEngines.isEmpty() && mode == PlaybackEngineMode.AUTO) {
+                when (priority) {
+                    AudioSourcePriority.LOCAL -> {
+                        val localMatch = com.example.data.network.OpenMusicProvidersClient.pickBestFallbackMatch(
+                            targetTitle = track.title,
+                            targetArtist = track.artist,
+                            targetDurationSeconds = track.durationSeconds,
+                            fullCandidates = _uiState.value.localTracks,
+                        )
+                        if (localMatch != null) {
+                            val localMeta = StreamMetadata(
+                                streamUrl = localMatch.directStreamUrl ?: localMatch.videoUrl,
+                                codec = "Audio",
+                                badgeCodec = "LOCAL",
+                                sampleRate = "",
+                                badgeSampleRate = "Perangkat",
+                                bitrate = "File lokal",
+                                bitrateKbps = 0,
+                                channelType = "Stereo",
+                                containerFormat = "MediaStore Audio",
+                                sourceId = localMatch.videoId,
+                                videoUrl = localMatch.videoUrl,
+                                itag = 0,
+                                extractionSource = "Musik Lokal",
+                                playerKind = ActivePlayerKind.EXOPLAYER,
+                                sourceLabel = "LOCAL",
+                            )
+                            showTransientBanner("Memutar file lokal yang cocok", durationMs = 3_500L)
+                            _uiState.update { it.copy(streamMetadata = localMeta, isExtractingStream = false) }
+                            startStreamPlayback(track, localMeta)
+                            return@launch
+                        }
+                    }
+                    AudioSourcePriority.MONOCHROME -> {
+                        if (track.provider != TrackProvider.MONOCHROME) {
+                            showTransientBanner("Mencari versi cocok di Monochrome…", durationMs = 5_000L)
+                            val monoMatch = youtubeRepository.findAndResolveMonochromeMatch(track)
+                            if (monoMatch.isSuccess) {
+                                val (matchedTrack, monoMeta) = monoMatch.getOrThrow()
+                                showTransientBanner("Diputar melalui Monochrome", durationMs = 3_500L)
+                                _uiState.update {
+                                    it.copy(
+                                        streamMetadata = monoMeta,
+                                        durationMs = if (matchedTrack.durationSeconds > 0L) matchedTrack.durationSeconds * 1000L else it.durationMs,
+                                        isExtractingStream = false,
+                                    )
+                                }
+                                startStreamPlayback(track, monoMeta)
+                                return@launch
+                            } else {
+                                showTransientBanner("Monochrome tidak cocok/tersedia • memakai ${track.provider.displayName}", durationMs = 4_000L)
+                            }
+                        }
+                    }
+                    AudioSourcePriority.YOUTUBE -> {
+                        if (track.provider != TrackProvider.YOUTUBE) {
+                            val ytMatch = youtubeRepository.findAndResolveYouTubeMatch(
+                                track = track,
+                                mode = mode,
+                                onStatus = { statusText ->
+                                    if (_uiState.value.currentTrack?.videoUrl == track.videoUrl && _uiState.value.isExtractingStream) {
+                                        showTransientBanner(statusText, durationMs = 5_500L)
+                                    }
+                                },
+                            )
+                            if (ytMatch.isSuccess) {
+                                val (_, ytMeta) = ytMatch.getOrThrow()
+                                showTransientBanner("Diputar melalui YouTube Music", durationMs = 3_500L)
+                                _uiState.update { it.copy(streamMetadata = ytMeta, isExtractingStream = false) }
+                                startStreamPlayback(track, ytMeta)
+                                return@launch
+                            }
+                        }
+                    }
+                    AudioSourcePriority.AUTO -> Unit
+                }
+            }
+
             val result = youtubeRepository.extractStreamForTrack(
                 track = track,
                 mode = mode,
                 skipEngines = skipEngines,
+                excludeInnerTubeProfiles = excludeInnerTubeProfiles,
+                preferM4a = preferM4a,
+                onStatus = { statusText ->
+                    if (_uiState.value.currentTrack?.videoUrl == track.videoUrl && _uiState.value.isExtractingStream) {
+                        showTransientBanner(statusText, durationMs = 6_000L)
+                    }
+                },
             )
+
+            // Fallback from a failed Monochrome track to a strict YouTube/Audius match in AUTO mode
+            if (track.provider == TrackProvider.MONOCHROME && result.isFailure && !bypassPriorityRouting) {
+                val ytFallback = youtubeRepository.findAndResolveYouTubeMatch(
+                    track = track,
+                    mode = PlaybackEngineMode.AUTO,
+                    onStatus = { statusText ->
+                        if (_uiState.value.currentTrack?.videoUrl == track.videoUrl && _uiState.value.isExtractingStream) {
+                            showTransientBanner(statusText, durationMs = 5_500L)
+                        }
+                    },
+                )
+                if (ytFallback.isSuccess) {
+                    val (_, fallbackMeta) = ytFallback.getOrThrow()
+                    showTransientBanner("Monochrome tidak tersedia • beralih ke YouTube Music", durationMs = 4_500L)
+                    _uiState.update { it.copy(streamMetadata = fallbackMeta, isExtractingStream = false) }
+                    startStreamPlayback(track, fallbackMeta)
+                    return@launch
+                }
+
+                val audiusFallback = youtubeRepository.findAndResolveCrossProviderFallback(track)
+                if (audiusFallback.isSuccess) {
+                    val (matchedTrack, fallbackMeta) = audiusFallback.getOrThrow()
+                    showTransientBanner("Monochrome tidak tersedia • beralih ke Audius", durationMs = 4_500L)
+                    _uiState.update {
+                        it.copy(
+                            streamMetadata = fallbackMeta,
+                            durationMs = if (matchedTrack.durationSeconds > 0L) matchedTrack.durationSeconds * 1000L else it.durationMs,
+                            isExtractingStream = false,
+                        )
+                    }
+                    startStreamPlayback(track, fallbackMeta)
+                    return@launch
+                }
+            }
 
             val isWebFallback = result.getOrNull()?.playerKind == ActivePlayerKind.WEB_EMBED &&
                 result.getOrNull()?.isFallback == true
@@ -825,6 +1173,7 @@ class PlayerViewModel(
                     } else {
                         _uiState.value.durationMs
                     }
+                    showTransientBanner("YouTube gagal • diputar melalui Audius", durationMs = 4_000L)
                     _uiState.update {
                         it.copy(
                             streamMetadata = fallbackMeta,
@@ -976,8 +1325,47 @@ class PlayerViewModel(
             .build()
 
         controller.setMediaItem(mediaItem)
+        controller.setPlaybackSpeed(_uiState.value.playbackSpeed)
         controller.prepare()
         controller.play()
+        startBufferingWatchdog()
+    }
+
+    private fun startBufferingWatchdog() {
+        cancelBufferingWatchdog()
+        val track = _uiState.value.currentTrack ?: return
+        val expectedTrackUrl = track.videoUrl
+        bufferingWatchdogJob = viewModelScope.launch {
+            delay(BUFFERING_STALL_TIMEOUT_MS)
+            val state = _uiState.value
+            if (state.currentTrack?.videoUrl != expectedTrackUrl) return@launch
+            if (state.activePlayerKind != ActivePlayerKind.EXOPLAYER) return@launch
+            if (!state.isBuffering || state.isPlaying) return@launch
+            if (mediaController?.playWhenReady == false) return@launch
+
+            val failedEngine = resolveEngineFromSource(state.streamMetadata?.extractionSource.orEmpty())
+            if (state.engineMode == PlaybackEngineMode.AUTO && failedEngine != null) {
+                handleDirectStreamFailure(
+                    track = track,
+                    failedEngine = failedEngine,
+                    failedSource = state.streamMetadata?.extractionSource.orEmpty(),
+                    isStall = true,
+                )
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    isBuffering = false,
+                    isPlaying = false,
+                    playbackError = "Stream terlalu lama merespons. Coba Retry atau ganti engine di Stream info.",
+                )
+            }
+        }
+    }
+
+    private fun cancelBufferingWatchdog() {
+        bufferingWatchdogJob?.cancel()
+        bufferingWatchdogJob = null
     }
 
     private fun fetchLyricsForTrack(track: SwaraTrack) {
@@ -989,6 +1377,27 @@ class PlayerViewModel(
                 it.copy(
                     lyricsState = if (result != null) LyricsUiState.Loaded(result) else LyricsUiState.Unavailable
                 )
+            }
+        }
+    }
+
+    private fun enrichWithMusicBrainz(track: SwaraTrack) {
+        musicBrainzJob?.cancel()
+        musicBrainzJob = viewModelScope.launch {
+            val metadata = musicBrainzClient.lookupMetadata(track.title, track.artist)
+            if (metadata != null && _uiState.value.currentTrack?.videoUrl == track.videoUrl) {
+                _uiState.update { state ->
+                    val current = state.currentTrack
+                    val updatedTrack = if (current != null && current.album.isBlank() && metadata.album.isNotBlank()) {
+                        current.copy(album = metadata.album)
+                    } else {
+                        current
+                    }
+                    state.copy(
+                        currentTrack = updatedTrack,
+                        musicBrainzInfo = metadata,
+                    )
+                }
             }
         }
     }
@@ -1106,7 +1515,72 @@ class PlayerViewModel(
     fun resetProxyCooldowns() {
         sessionManager.clearDirectExtractionBlock()
         youtubeRepository.resetProxyRotation()
-        showTransientBanner("Cooldown server proxy direset")
+        showTransientBanner("Cooldown server proxy & Monochrome direset")
+    }
+
+    fun setAudioSourcePriority(priority: AudioSourcePriority) {
+        sessionManager.setAudioSourcePriority(priority)
+        _uiState.update { it.copy(audioSourcePriority = priority) }
+        showTransientBanner("Prioritas sumber: ${priority.displayName}")
+    }
+
+    fun saveCustomMonochromeUrl(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            clearCustomMonochromeUrl()
+            return
+        }
+        val saved = sessionManager.setCustomMonochromeUrl(trimmed)
+        if (!saved) {
+            _uiState.update {
+                it.copy(customMonochromeError = "Masukkan URL HTTPS publik yang valid (contoh: https://api.monochrome.st).")
+            }
+            return
+        }
+        monochromeRepository.resetHealth()
+        monochromeRepository.clearCloudflareChallenge()
+        _uiState.update { it.copy(customMonochromeError = null, playbackError = null) }
+        showTransientBanner("Server Monochrome kustom disimpan")
+    }
+
+    fun clearCustomMonochromeUrl() {
+        sessionManager.setCustomMonochromeUrl("")
+        monochromeRepository.resetHealth()
+        _uiState.update { it.copy(customMonochromeError = null) }
+        showTransientBanner("Menggunakan daftar server Monochrome otomatis")
+    }
+
+    fun clearCustomMonochromeError() {
+        _uiState.update { it.copy(customMonochromeError = null) }
+    }
+
+    fun markCloudflareVerifyOpened() {
+        awaitingCloudflareReturn = true
+    }
+
+    fun dismissCloudflareChallenge() {
+        awaitingCloudflareReturn = false
+        monochromeRepository.clearCloudflareChallenge()
+    }
+
+    fun onAppForegroundChanged(isForeground: Boolean) {
+        monochromeRepository.isAppInForeground = isForeground
+        if (isForeground && awaitingCloudflareReturn && monochromeRepository.cloudflareChallenge.value != null) {
+            awaitingCloudflareReturn = false
+            recheckCloudflareOnce()
+        }
+    }
+
+    fun recheckCloudflareOnce() {
+        if (_uiState.value.isRecheckingCloudflare) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRecheckingCloudflare = true) }
+            val cleared = monochromeRepository.recheckAfterVerification()
+            _uiState.update { it.copy(isRecheckingCloudflare = false) }
+            if (cleared) {
+                showTransientBanner("Monochrome siap digunakan kembali")
+            }
+        }
     }
 
     fun openAlternativeSources() {
@@ -1316,13 +1790,249 @@ class PlayerViewModel(
             localRepository.toggleLike(track)
             val uid = _currentUserId.value
             val repo = cloudRepository
-            if (uid != null && repo != null) {
+            if (uid != null && repo != null && track.provider != TrackProvider.LOCAL) {
                 repo.toggleLike(uid, track)
                     .onFailure { err ->
                         _uiState.update { it.copy(syncError = err.message) }
                     }
             }
         }
+    }
+
+    // --- Playback Speed ---
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        _uiState.update { it.copy(playbackSpeed = clamped) }
+        mediaController?.setPlaybackSpeed(clamped)
+        showTransientBanner("Kecepatan putar: ${clamped}x".replace(".0x", "x"))
+    }
+
+    // --- Queue Management ---
+    fun openQueueSheet() {
+        _uiState.update { it.copy(isQueueSheetOpen = true) }
+    }
+
+    fun closeQueueSheet() {
+        _uiState.update { it.copy(isQueueSheetOpen = false) }
+    }
+
+    fun playNextInQueue(track: SwaraTrack) {
+        val state = _uiState.value
+        val currentQueue = state.queue.toMutableList()
+        if (currentQueue.isEmpty()) {
+            playTrack(track, listOf(track))
+            return
+        }
+        val insertIndex = (state.currentIndex + 1).coerceIn(0, currentQueue.size)
+        val existingIdx = currentQueue.indexOfFirst { it.videoUrl == track.videoUrl }
+        if (existingIdx != -1 && existingIdx != state.currentIndex) {
+            currentQueue.removeAt(existingIdx)
+            val adjusted = if (existingIdx < insertIndex) insertIndex - 1 else insertIndex
+            currentQueue.add(adjusted.coerceIn(0, currentQueue.size), track)
+        } else if (existingIdx == -1) {
+            currentQueue.add(insertIndex, track)
+        }
+        _uiState.update { it.copy(queue = currentQueue) }
+        showTransientBanner("Diputar berikutnya: ${track.title}")
+    }
+
+    fun addToQueue(track: SwaraTrack) {
+        val state = _uiState.value
+        if (state.queue.isEmpty()) {
+            playTrack(track, listOf(track))
+            return
+        }
+        if (state.queue.any { it.videoUrl == track.videoUrl }) {
+            showTransientBanner("Lagu sudah ada di antrean")
+            return
+        }
+        _uiState.update { it.copy(queue = it.queue + track) }
+        showTransientBanner("Ditambahkan ke antrean")
+    }
+
+    fun playQueueIndex(index: Int) {
+        val queue = _uiState.value.queue
+        val track = queue.getOrNull(index) ?: return
+        _uiState.update { it.copy(isQueueSheetOpen = false) }
+        playTrack(track, queue)
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val state = _uiState.value
+        val mutable = state.queue.toMutableList()
+        if (fromIndex !in mutable.indices || toIndex !in mutable.indices || fromIndex == toIndex) return
+        val item = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, item)
+        val newCurrent = when (state.currentIndex) {
+            fromIndex -> toIndex
+            in (minOf(fromIndex, toIndex)..maxOf(fromIndex, toIndex)) -> {
+                if (fromIndex < toIndex) state.currentIndex - 1 else state.currentIndex + 1
+            }
+            else -> state.currentIndex
+        }
+        _uiState.update { it.copy(queue = mutable, currentIndex = newCurrent) }
+    }
+
+    fun removeQueueItem(index: Int) {
+        val state = _uiState.value
+        if (index !in state.queue.indices || index == state.currentIndex) return
+        val mutable = state.queue.toMutableList()
+        mutable.removeAt(index)
+        val newCurrent = if (index < state.currentIndex) state.currentIndex - 1 else state.currentIndex
+        _uiState.update { it.copy(queue = mutable, currentIndex = newCurrent) }
+    }
+
+    fun clearQueue() {
+        val current = _uiState.value.currentTrack ?: return
+        _uiState.update { it.copy(queue = listOf(current), currentIndex = 0) }
+        showTransientBanner("Antrean dibersihkan")
+    }
+
+    fun playSimilarSongs(track: SwaraTrack) {
+        viewModelScope.launch {
+            showTransientBanner("Mencari lagu serupa…")
+            youtubeRepository.searchAllProviders("${track.artist} ${track.title}")
+                .onSuccess { results ->
+                    val similar = results.filterNot { it.videoUrl == track.videoUrl }.take(12)
+                    if (similar.isEmpty()) {
+                        showTransientBanner("Tidak ditemukan lagu serupa")
+                    } else {
+                        val updatedQueue = listOf(track) + similar
+                        _uiState.update { it.copy(queue = updatedQueue, currentIndex = 0) }
+                        showTransientBanner("${similar.size} lagu serupa ditambahkan ke antrean")
+                    }
+                }
+                .onFailure {
+                    showTransientBanner("Gagal mencari lagu serupa")
+                }
+        }
+    }
+
+    // --- Playlists ---
+    fun selectLibrarySection(section: LibrarySection) {
+        _uiState.update { it.copy(librarySection = section) }
+    }
+
+    fun createPlaylist(name: String) {
+        viewModelScope.launch {
+            val id = localRepository.createPlaylist(name)
+            if (id > 0L) showTransientBanner("Playlist \"$name\" dibuat")
+        }
+    }
+
+    fun createPlaylistAndAdd(name: String, track: SwaraTrack) {
+        viewModelScope.launch {
+            val id = localRepository.createPlaylist(name)
+            if (id > 0L) {
+                localRepository.addTrackToPlaylist(id, track)
+                showTransientBanner("Ditambahkan ke \"$name\"")
+            }
+        }
+    }
+
+    fun renamePlaylist(playlistId: Long, newName: String) {
+        viewModelScope.launch {
+            localRepository.renamePlaylist(playlistId, newName)
+            showTransientBanner("Nama playlist diperbarui")
+        }
+    }
+
+    fun deletePlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            localRepository.deletePlaylist(playlistId)
+            _uiState.update { it.copy(selectedPlaylistId = null) }
+            showTransientBanner("Playlist dihapus")
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: Long, track: SwaraTrack) {
+        viewModelScope.launch {
+            localRepository.addTrackToPlaylist(playlistId, track)
+            showTransientBanner("Ditambahkan ke playlist")
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: Long, videoUrl: String) {
+        viewModelScope.launch {
+            localRepository.removeTrackFromPlaylist(playlistId, videoUrl)
+        }
+    }
+
+    fun playPlaylist(playlist: SwaraPlaylist, shuffle: Boolean) {
+        if (playlist.tracks.isEmpty()) return
+        val queue = if (shuffle) playlist.tracks.shuffled() else playlist.tracks
+        _uiState.update { it.copy(isShuffleEnabled = shuffle) }
+        playTrack(queue.first(), queue)
+    }
+
+    fun openPlaylistPicker(track: SwaraTrack) {
+        _uiState.update { it.copy(playlistPickerTrack = track) }
+    }
+
+    fun closePlaylistPicker() {
+        _uiState.update { it.copy(playlistPickerTrack = null) }
+    }
+
+    fun openPlaylistDetail(playlistId: Long) {
+        _uiState.update { it.copy(selectedPlaylistId = playlistId) }
+    }
+
+    fun closePlaylistDetail() {
+        _uiState.update { it.copy(selectedPlaylistId = null) }
+    }
+
+    // --- Downloads (open sources only: Audius) ---
+    fun downloadTrack(track: SwaraTrack) {
+        viewModelScope.launch {
+            when (val res = downloadManager.downloadTrack(track)) {
+                is DownloadStartResult.Success -> {
+                    showTransientBanner("Tersimpan offline: ${track.title}")
+                }
+                is DownloadStartResult.Unsupported -> {
+                    showTransientBanner(res.reason, durationMs = 4500L)
+                }
+                is DownloadStartResult.Failure -> {
+                    showTransientBanner("Gagal download: ${res.reason}", durationMs = 4500L)
+                }
+            }
+        }
+    }
+
+    fun deleteDownload(videoUrl: String) {
+        viewModelScope.launch {
+            downloadManager.deleteDownload(videoUrl)
+            showTransientBanner("File offline dihapus")
+        }
+    }
+
+    // --- Local MediaStore Music ---
+    fun setAudioPermissionGranted(granted: Boolean) {
+        _uiState.update { it.copy(hasAudioPermission = granted) }
+        if (granted) scanLocalMusic()
+    }
+
+    fun scanLocalMusic() {
+        viewModelScope.launch {
+            val found = localMusicScanner.scanAudioTracks()
+            _uiState.update { it.copy(localTracks = found) }
+        }
+    }
+
+    // --- Sheets & Modes ---
+    fun openAudioSettings() {
+        _uiState.update { it.copy(isAudioSettingsOpen = true) }
+    }
+
+    fun closeAudioSettings() {
+        _uiState.update { it.copy(isAudioSettingsOpen = false) }
+    }
+
+    fun toggleAmbientMode() {
+        _uiState.update { it.copy(isAmbientModeOpen = !it.isAmbientModeOpen) }
+    }
+
+    fun closeAmbientMode() {
+        _uiState.update { it.copy(isAmbientModeOpen = false) }
     }
 
     fun openNowPlaying() {
@@ -1332,7 +2042,16 @@ class PlayerViewModel(
     }
 
     fun closeNowPlaying() {
-        _uiState.update { it.copy(isNowPlayingOpen = false, isStreamInfoOpen = false, isLyricsSheetOpen = false) }
+        _uiState.update {
+            it.copy(
+                isNowPlayingOpen = false,
+                isStreamInfoOpen = false,
+                isLyricsSheetOpen = false,
+                isAmbientModeOpen = false,
+                isAudioSettingsOpen = false,
+                isQueueSheetOpen = false,
+            )
+        }
     }
 
     fun openStreamInfo() {
@@ -1425,7 +2144,9 @@ class PlayerViewModel(
         progressJob?.cancel()
         playJob?.cancel()
         videoJob?.cancel()
+        cancelBufferingWatchdog()
         lyricsJob?.cancel()
+        musicBrainzJob?.cancel()
         searchJob?.cancel()
         bannerJob?.cancel()
         embeddedController.listener = null
@@ -1437,5 +2158,7 @@ class PlayerViewModel(
 
     companion object {
         private const val MAX_CONSECUTIVE_AUTO_SKIPS = 5
+        private const val MAX_INNERTUBE_PROFILE_RETRIES = 2
+        private const val BUFFERING_STALL_TIMEOUT_MS = 10_000L
     }
 }

@@ -94,6 +94,29 @@ fun getAppVersionName(context: Context): String {
 }
 
 /**
+ * Returns the app's numeric versionCode (longVersionCode on API 28+).
+ */
+fun getAppVersionCode(context: Context): Long {
+    return runCatching {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(0),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    }.getOrDefault(1L)
+}
+
+/**
  * Resolves Firebase's generated default_web_client_id string resource dynamically at runtime.
  * Avoids a compile-time R.string reference error when CI builds run with missing google-services.json.
  */

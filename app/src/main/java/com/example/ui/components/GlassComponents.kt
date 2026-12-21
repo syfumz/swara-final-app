@@ -279,6 +279,8 @@ fun GlassPillButton(
                 text = text,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = SwaraTextPrimary,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }

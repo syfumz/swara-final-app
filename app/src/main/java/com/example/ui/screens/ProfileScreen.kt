@@ -54,6 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.firebase.getAppVersionName
+import com.example.model.AudioSourcePriority
+import com.example.model.AudioSourcePriority
 import com.example.model.LiquidGlassIntensity
 import com.example.model.PlaybackEngineMode
 import com.example.model.TrackProvider
@@ -90,10 +92,13 @@ fun ProfileScreen(
     isGoogleSignInLoading: Boolean,
     authError: String?,
     engineMode: PlaybackEngineMode,
+    audioSourcePriority: AudioSourcePriority = AudioSourcePriority.AUTO,
     glassIntensity: LiquidGlassIntensity,
     autoSkipUnavailable: Boolean,
     customProxyUrl: String,
     customProxyError: String?,
+    customMonochromeUrl: String = "",
+    customMonochromeError: String? = null,
     bottomInsetPadding: Int,
     onOpenYouTubeSignIn: () -> Unit,
     onSignOutYouTube: () -> Unit,
@@ -104,12 +109,16 @@ fun ProfileScreen(
     onSwaraIdCopied: (String) -> Unit,
     onSha1Copied: () -> Unit,
     onSelectEngineMode: (PlaybackEngineMode) -> Unit,
+    onSelectAudioSourcePriority: (AudioSourcePriority) -> Unit = {},
     onSelectGlassIntensity: (LiquidGlassIntensity) -> Unit,
     onToggleAutoSkip: (Boolean) -> Unit,
     onResetProxyCooldowns: () -> Unit,
     onSaveCustomProxyUrl: (String) -> Unit,
     onClearCustomProxyUrl: () -> Unit,
     onClearCustomProxyError: () -> Unit,
+    onSaveCustomMonochromeUrl: (String) -> Unit = {},
+    onClearCustomMonochromeUrl: () -> Unit = {},
+    onClearCustomMonochromeError: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
@@ -324,10 +333,10 @@ fun ProfileScreen(
                     ProfileMenuRow(
                         icon = Icons.Rounded.LibraryMusic,
                         title = stringResource(R.string.profile_menu_source),
-                        subtitle = if (customProxyUrl.isNotBlank()) {
-                            "${TrackProvider.entries.size} sumber full-length • Server kustom"
+                        subtitle = if (customProxyUrl.isNotBlank() || customMonochromeUrl.isNotBlank()) {
+                            "${audioSourcePriority.displayName} • Server kustom"
                         } else {
-                            "${TrackProvider.entries.size} sumber full-length aktif"
+                            "${TrackProvider.entries.size} sumber aktif • ${audioSourcePriority.displayName}"
                         },
                         onClick = { activeSheet = ProfileSheetType.SOURCE },
                         testTag = "profile_menu_source",
@@ -380,11 +389,18 @@ fun ProfileScreen(
             onDismiss = { activeSheet = null },
         )
         ProfileSheetType.SOURCE -> ProfileSourceSheet(
+            audioSourcePriority = audioSourcePriority,
             customProxyUrl = customProxyUrl,
             customProxyError = customProxyError,
+            customMonochromeUrl = customMonochromeUrl,
+            customMonochromeError = customMonochromeError,
+            onSelectAudioSourcePriority = onSelectAudioSourcePriority,
             onSaveCustomProxyUrl = onSaveCustomProxyUrl,
             onClearCustomProxyUrl = onClearCustomProxyUrl,
             onClearCustomProxyError = onClearCustomProxyError,
+            onSaveCustomMonochromeUrl = onSaveCustomMonochromeUrl,
+            onClearCustomMonochromeUrl = onClearCustomMonochromeUrl,
+            onClearCustomMonochromeError = onClearCustomMonochromeError,
             onDismiss = { activeSheet = null },
         )
         ProfileSheetType.INFO -> ProfileInfoSheet(

@@ -61,12 +61,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.model.MusicBrainzMetadata
 import com.example.model.PlaybackEngineMode
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
+import com.example.model.TrackProvider
 import com.example.ui.components.GlassPillButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.formatDurationSeconds
+import com.example.ui.theme.SwaraForestAccent
+import com.example.ui.theme.SwaraForestMuted
 import com.example.ui.theme.SwaraGlassBorder
 import com.example.ui.theme.SwaraGlassBorderBright
 import com.example.ui.theme.SwaraMonoFont
@@ -101,6 +105,7 @@ fun StreamInfoBottomSheet(
     onClearCustomProxyUrl: () -> Unit = {},
     onClearCustomProxyError: () -> Unit = {},
     openAlternativesSignal: Int = 0,
+    musicBrainzInfo: MusicBrainzMetadata? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showAudioFileInfo by rememberSaveable { mutableStateOf(false) }
@@ -416,38 +421,48 @@ fun StreamInfoBottomSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            val isMonoActive = streamMetadata?.sourceLabel == "MONOCHROME" ||
+                                streamMetadata?.extractionSource?.contains("Monochrome", ignoreCase = true) == true ||
+                                (streamMetadata == null && track.provider == TrackProvider.MONOCHROME)
                             Box(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(SwaraYouTubeRed),
+                                    .background(if (isMonoActive) SwaraForestMuted else SwaraYouTubeRed),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "YouTube Music",
-                                    tint = Color.White,
+                                    imageVector = if (isMonoActive) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isMonoActive) "Monochrome" else track.provider.displayName,
+                                    tint = if (isMonoActive) SwaraForestAccent else Color.White,
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = streamMetadata?.extractionSource?.substringBefore(" •")
                                         ?: track.provider.displayName,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = SwaraTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = streamMetadata?.extractionSource
                                         ?: if (isWebPlayerActive) "YouTube Web Player" else "${track.sourceBadgeLabel} • Resolving...",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = SwaraTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
+
+                        Spacer(modifier = Modifier.width(10.dp))
 
                         GlassPillButton(
                             text = "Force change",
@@ -766,14 +781,21 @@ fun StreamInfoBottomSheet(
 
                     InfoKeyValueRow(
                         label = "Format",
-                        value = streamMetadata?.codec ?: ".Opus",
+                        value = streamMetadata?.codec ?: "—",
                         mono = true,
                     )
                     InfoKeyValueRow(
                         label = "Sample rate",
-                        value = streamMetadata?.sampleRate ?: "48 kHz",
+                        value = streamMetadata?.sampleRate?.ifBlank { "—" } ?: "—",
                         mono = true,
                     )
+                    if ((streamMetadata?.bitDepth ?: 0) > 0) {
+                        InfoKeyValueRow(
+                            label = "Bit depth",
+                            value = "${streamMetadata?.bitDepth}-bit",
+                            mono = true,
+                        )
+                    }
                     InfoKeyValueRow(
                         label = "Bitrate",
                         value = streamMetadata?.bitrate ?: "—",
@@ -784,6 +806,28 @@ fun StreamInfoBottomSheet(
                         value = streamMetadata?.channelType ?: "Stereo",
                         mono = false,
                     )
+                    if (musicBrainzInfo != null) {
+                        HorizontalDivider(color = SwaraGlassBorder)
+                        if (musicBrainzInfo.album.isNotBlank()) {
+                            InfoKeyValueRow(
+                                label = "Album (MusicBrainz)",
+                                value = musicBrainzInfo.album,
+                                mono = false,
+                            )
+                        }
+                        if (musicBrainzInfo.releaseYear.isNotBlank()) {
+                            InfoKeyValueRow(
+                                label = "Tahun rilis",
+                                value = musicBrainzInfo.releaseYear,
+                                mono = true,
+                            )
+                        }
+                        InfoKeyValueRow(
+                            label = "MBID",
+                            value = musicBrainzInfo.recordingId.take(13) + "…",
+                            mono = true,
+                        )
+                    }
                 }
             }
 

@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -39,7 +40,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import android.content.Intent
+import android.net.Uri
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -53,10 +60,15 @@ import com.example.ui.components.LocalLiquidGlassIntensity
 import com.example.ui.components.YouTubeSignInDialog
 import com.example.ui.components.liquidGlassBackdropSource
 import com.example.ui.components.rememberLiquidGlassBackdropState
+import com.example.model.DownloadStatus
+import com.example.ui.screens.AudioSettingsBottomSheet
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingScreen
+import com.example.ui.screens.PlaylistDetailSheet
+import com.example.ui.screens.PlaylistPickerSheet
 import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.QueueBottomSheet
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.StreamInfoBottomSheet
 import com.example.ui.theme.SwaraBackground
@@ -101,6 +113,19 @@ fun SwaraRootApp() {
     val mostPlayed by viewModel.mostPlayed.collectAsStateWithLifecycle()
     val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
     val likedUrls by viewModel.likedVideoUrls.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val downloadedUrls by viewModel.downloadedUrls.collectAsStateWithLifecycle()
+
+    val audioPermissionName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted -> viewModel.setAudioPermissionGranted(granted) },
+    )
 
     // Request notification permission on Android 13+ so Media3 background playback notification is visible
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -108,6 +133,12 @@ fun SwaraRootApp() {
         onResult = { }
     )
     LaunchedEffect(Unit) {
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context,
+            audioPermissionName,
+        ) == PackageManager.PERMISSION_GRANTED
+        viewModel.setAudioPermissionGranted(hasAudio)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -117,6 +148,34 @@ fun SwaraRootApp() {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+    }
+
+    // Track foreground/background for safe single re-probe after manual Cloudflare verification
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.onAppForegroundChanged(true)
+                Lifecycle.Event.ON_STOP -> viewModel.onAppForegroundChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Track foreground/background for safe single re-probe after manual Cloudflare verification
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.onAppForegroundChanged(true)
+                Lifecycle.Event.ON_STOP -> viewModel.onAppForegroundChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val bottomContentPadding = if (uiState.currentTrack != null) 184 else 110
@@ -156,12 +215,14 @@ fun SwaraRootApp() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(SwaraBackground)
                     .liquidGlassBackdropSource(backdropState, enabled = useLiveBackdrop),
             ) {
                 when (uiState.activeTab) {
                     SwaraTab.HOME -> {
                         HomeScreen(
                             searchQuery = uiState.searchQuery,
+                            searchSourceFilter = uiState.searchSourceFilter,
                             searchResults = uiState.searchResults,
                             isSearching = uiState.isSearching,
                             searchError = uiState.searchError,
@@ -173,6 +234,7 @@ fun SwaraRootApp() {
                             currentTrack = uiState.currentTrack,
                             likedUrls = likedUrls,
                             onSearchQueryChange = viewModel::onSearchQueryChanged,
+                            onSelectSourceFilter = viewModel::selectSearchSourceFilter,
                             onSearchSubmit = viewModel::submitSearch,
                             onRetryDiscovery = viewModel::loadInitialDiscovery,
                             onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
@@ -183,12 +245,14 @@ fun SwaraRootApp() {
                     SwaraTab.SEARCH -> {
                         SearchScreen(
                             searchQuery = uiState.searchQuery,
+                            searchSourceFilter = uiState.searchSourceFilter,
                             searchResults = uiState.searchResults,
                             isSearching = uiState.isSearching,
                             searchError = uiState.searchError,
                             currentTrack = uiState.currentTrack,
                             likedUrls = likedUrls,
                             onSearchQueryChange = viewModel::onSearchQueryChanged,
+                            onSelectSourceFilter = viewModel::selectSearchSourceFilter,
                             onSearchSubmit = viewModel::submitSearch,
                             onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
                             onToggleLike = viewModel::toggleLike,
@@ -199,10 +263,23 @@ fun SwaraRootApp() {
                         LibraryScreen(
                             likedTracks = likedTracks,
                             recentlyPlayed = recentlyPlayed,
+                            playlists = playlists,
+                            localTracks = uiState.localTracks,
+                            hasAudioPermission = uiState.hasAudioPermission,
+                            downloads = downloads,
+                            downloadedUrls = downloadedUrls,
+                            selectedSection = uiState.librarySection,
                             currentTrack = uiState.currentTrack,
                             likedUrls = likedUrls,
+                            onSelectSection = viewModel::selectLibrarySection,
                             onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
                             onToggleLike = viewModel::toggleLike,
+                            onCreatePlaylist = viewModel::createPlaylist,
+                            onOpenPlaylist = { playlist -> viewModel.openPlaylistDetail(playlist.id) },
+                            onRequestLocalPermission = { audioPermissionLauncher.launch(audioPermissionName) },
+                            onRefreshLocalMusic = viewModel::scanLocalMusic,
+                            onRetryDownload = viewModel::downloadTrack,
+                            onDeleteDownload = viewModel::deleteDownload,
                             bottomInsetPadding = bottomContentPadding,
                         )
                     }
@@ -218,10 +295,13 @@ fun SwaraRootApp() {
                             isGoogleSignInLoading = uiState.isGoogleSignInLoading,
                             authError = uiState.authError,
                             engineMode = uiState.engineMode,
+                            audioSourcePriority = uiState.audioSourcePriority,
                             glassIntensity = uiState.glassIntensity,
                             autoSkipUnavailable = uiState.autoSkipUnavailable,
                             customProxyUrl = uiState.customProxyUrl,
                             customProxyError = uiState.customProxyError,
+                            customMonochromeUrl = uiState.customMonochromeUrl,
+                            customMonochromeError = uiState.customMonochromeError,
                             bottomInsetPadding = bottomContentPadding,
                             onOpenYouTubeSignIn = viewModel::openSignInDialog,
                             onSignOutYouTube = viewModel::signOutYouTube,
@@ -232,12 +312,16 @@ fun SwaraRootApp() {
                             onSwaraIdCopied = viewModel::onSwaraIdCopied,
                             onSha1Copied = { viewModel.onSwaraIdCopied("SHA-1") },
                             onSelectEngineMode = viewModel::selectEngineMode,
+                            onSelectAudioSourcePriority = viewModel::setAudioSourcePriority,
                             onSelectGlassIntensity = viewModel::setGlassIntensity,
                             onToggleAutoSkip = viewModel::setAutoSkipUnavailable,
                             onResetProxyCooldowns = viewModel::resetProxyCooldowns,
                             onSaveCustomProxyUrl = viewModel::saveCustomProxyUrl,
                             onClearCustomProxyUrl = viewModel::clearCustomProxyUrl,
                             onClearCustomProxyError = viewModel::clearCustomProxyError,
+                            onSaveCustomMonochromeUrl = viewModel::saveCustomMonochromeUrl,
+                            onClearCustomMonochromeUrl = viewModel::clearCustomMonochromeUrl,
+                            onClearCustomMonochromeError = viewModel::clearCustomMonochromeError,
                         )
                     }
                 }
@@ -266,6 +350,9 @@ fun SwaraRootApp() {
         ) {
             val activeTrack = uiState.currentTrack
             if (activeTrack != null) {
+                val activeDownloadStatus = downloads
+                    .firstOrNull { it.track.videoUrl == activeTrack.videoUrl }
+                    ?.status ?: DownloadStatus.IDLE
                 NowPlayingScreen(
                     track = activeTrack,
                     streamMetadata = uiState.streamMetadata,
@@ -296,8 +383,74 @@ fun SwaraRootApp() {
                     onOpenStreamInfo = viewModel::openStreamInfo,
                     onOpenLyricsSheet = viewModel::openLyricsSheet,
                     onCloseLyricsSheet = viewModel::closeLyricsSheet,
+                    downloadStatus = activeDownloadStatus,
+                    isAmbientModeOpen = uiState.isAmbientModeOpen,
+                    onOpenQueueSheet = viewModel::openQueueSheet,
+                    onOpenAudioSettings = viewModel::openAudioSettings,
+                    onToggleAmbientMode = viewModel::toggleAmbientMode,
+                    onCloseAmbientMode = viewModel::closeAmbientMode,
+                    onPlayNext = { viewModel.playNextInQueue(activeTrack) },
+                    onAddToQueue = { viewModel.addToQueue(activeTrack) },
+                    onPlaySimilar = { viewModel.playSimilarSongs(activeTrack) },
+                    onAddToPlaylist = { viewModel.openPlaylistPicker(activeTrack) },
+                    onDownload = { viewModel.downloadTrack(activeTrack) },
+                    onOpenLibrary = { viewModel.selectTab(SwaraTab.LIBRARY) },
                 )
             }
+        }
+
+        // Queue Bottom Sheet
+        if (uiState.isQueueSheetOpen) {
+            QueueBottomSheet(
+                queue = uiState.queue,
+                currentIndex = uiState.currentIndex,
+                onPlayIndex = viewModel::playQueueIndex,
+                onMoveItem = viewModel::moveQueueItem,
+                onRemoveIndex = viewModel::removeQueueItem,
+                onClearQueue = viewModel::clearQueue,
+                onDismiss = viewModel::closeQueueSheet,
+            )
+        }
+
+        // Audio Settings Bottom Sheet
+        if (uiState.isAudioSettingsOpen) {
+            AudioSettingsBottomSheet(
+                playbackSpeed = uiState.playbackSpeed,
+                streamMetadata = uiState.streamMetadata,
+                onSelectSpeed = viewModel::setPlaybackSpeed,
+                onOpenStreamInfo = viewModel::openStreamInfo,
+                onDismiss = viewModel::closeAudioSettings,
+            )
+        }
+
+        // Playlist Picker Sheet
+        val pickerTrack = uiState.playlistPickerTrack
+        if (pickerTrack != null) {
+            PlaylistPickerSheet(
+                track = pickerTrack,
+                playlists = playlists,
+                onCreateAndAdd = viewModel::createPlaylistAndAdd,
+                onAddToPlaylist = viewModel::addTrackToPlaylist,
+                onDismiss = viewModel::closePlaylistPicker,
+            )
+        }
+
+        // Playlist Detail Sheet
+        val selectedPlaylist = uiState.selectedPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
+        if (selectedPlaylist != null) {
+            PlaylistDetailSheet(
+                playlist = selectedPlaylist,
+                currentTrack = uiState.currentTrack,
+                onPlayTrack = { track, queue ->
+                    viewModel.closePlaylistDetail()
+                    viewModel.playTrack(track, queue)
+                },
+                onPlayAll = { shuffle -> viewModel.playPlaylist(selectedPlaylist, shuffle) },
+                onRename = viewModel::renamePlaylist,
+                onDeletePlaylist = viewModel::deletePlaylist,
+                onRemoveTrack = viewModel::removeTrackFromPlaylist,
+                onDismiss = viewModel::closePlaylistDetail,
+            )
         }
 
         // Stream Info ModalBottomSheet
@@ -329,6 +482,7 @@ fun SwaraRootApp() {
                 onClearCustomProxyUrl = viewModel::clearCustomProxyUrl,
                 onClearCustomProxyError = viewModel::clearCustomProxyError,
                 openAlternativesSignal = uiState.openAlternativesSignal,
+                musicBrainzInfo = uiState.musicBrainzInfo,
             )
         }
 
@@ -349,7 +503,7 @@ fun SwaraRootApp() {
             showConnectYouTubeBanner = needsYouTubeConnect,
             onConnectYouTube = viewModel::openSignInDialog,
             onCollapse = viewModel::closeWebPlayerSheet,
-            modifier = Modifier.align(Alignment.TopStart),
+            modifier = Modifier.zIndex(if (uiState.isWebPlayerSheetOpen) 25f else -1f),
         )
 
         // Optional YouTube Sign-In modal dialog
@@ -371,6 +525,7 @@ fun SwaraRootApp() {
             exit = fadeOut() + slideOutVertically { -it },
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .zIndex(30f)
                 .statusBarsPadding()
                 .padding(top = 12.dp, start = 20.dp, end = 20.dp),
         ) {
@@ -388,6 +543,108 @@ fun SwaraRootApp() {
             }
         }
 
+        // Manual Cloudflare Verification Banner for Monochrome
+        val cloudflareChallenge = uiState.cloudflareChallenge
+        if (cloudflareChallenge != null && uiState.playbackError == null) {
+            Snackbar(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(32f)
+                    .widthIn(max = 560.dp)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                shape = RoundedCornerShape(18.dp),
+                containerColor = SwaraSheetBackground,
+                contentColor = SwaraTextPrimary,
+                actionOnNewLine = true,
+                action = {
+                    Row {
+                        TextButton(
+                            onClick = {
+                                val target = cloudflareChallenge.verifyUrl
+                                if (target.startsWith("https://", ignoreCase = true)) {
+                                    viewModel.markCloudflareVerifyOpened()
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                        addCategory(Intent.CATEGORY_BROWSABLE)
+                                    }
+                                    runCatching { context.startActivity(intent) }
+                                }
+                            },
+                        ) {
+                            Text("Verifikasi Sekarang", color = Color.White)
+                        }
+                        TextButton(onClick = viewModel::dismissCloudflareChallenge) {
+                            Text("Tutup", color = Color.White)
+                        }
+                    }
+                },
+            ) {
+                Column {
+                    Text(
+                        text = "Verifikasi Cloudflare Diperlukan",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SwaraTextPrimary,
+                    )
+                    Text(
+                        text = cloudflareChallenge.postReturnNote ?: cloudflareChallenge.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SwaraTextPrimary.copy(alpha = 0.85f),
+                    )
+                }
+            }
+        }
+
+        // Manual Cloudflare Verification Banner for Monochrome
+        val cloudflareChallenge = uiState.cloudflareChallenge
+        if (cloudflareChallenge != null && uiState.playbackError == null) {
+            Snackbar(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(32f)
+                    .widthIn(max = 560.dp)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                shape = RoundedCornerShape(18.dp),
+                containerColor = SwaraSheetBackground,
+                contentColor = SwaraTextPrimary,
+                actionOnNewLine = true,
+                action = {
+                    Row {
+                        TextButton(
+                            onClick = {
+                                val target = cloudflareChallenge.verifyUrl
+                                if (target.startsWith("https://", ignoreCase = true)) {
+                                    viewModel.markCloudflareVerifyOpened()
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                        addCategory(Intent.CATEGORY_BROWSABLE)
+                                    }
+                                    runCatching { context.startActivity(intent) }
+                                }
+                            },
+                        ) {
+                            Text("Verifikasi Sekarang", color = Color.White)
+                        }
+                        TextButton(onClick = viewModel::dismissCloudflareChallenge) {
+                            Text("Tutup", color = Color.White)
+                        }
+                    }
+                },
+            ) {
+                Column {
+                    Text(
+                        text = "Verifikasi Cloudflare Diperlukan",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SwaraTextPrimary,
+                    )
+                    Text(
+                        text = cloudflareChallenge.postReturnNote ?: cloudflareChallenge.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SwaraTextPrimary.copy(alpha = 0.85f),
+                    )
+                }
+            }
+        }
+
         // Non-intrusive playback / cloud sync error banner with quick fallback actions
         val playbackError = uiState.playbackError
         val syncError = uiState.syncError
@@ -401,6 +658,7 @@ fun SwaraRootApp() {
             Snackbar(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .zIndex(30f)
                     .widthIn(max = 560.dp)
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),

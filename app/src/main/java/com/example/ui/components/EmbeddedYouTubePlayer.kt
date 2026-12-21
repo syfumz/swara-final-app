@@ -51,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -69,6 +68,69 @@ import com.example.ui.theme.SwaraMonoFont
 import com.example.ui.theme.SwaraSheetBackground
 import com.example.ui.theme.SwaraTextPrimary
 import com.example.ui.theme.SwaraTextSecondary
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Pure-Kotlin state guard mirroring the WebView JS bridge logic so unit tests can verify
+ * bounded auto-resume, cooldown, debounce, and user-pause precedence without a browser.
+ */
+class WebPlayerPlaybackGuard(
+    private val maxAutoResumeAttempts: Int = DEFAULT_MAX_AUTO_RESUME_ATTEMPTS,
+    private val autoResumeCooldownMs: Long = DEFAULT_AUTO_RESUME_COOLDOWN_MS,
+) {
+    var userPaused: Boolean = false
+        private set
+
+    var autoResumeAttempts: Int = 0
+        private set
+
+    var lastAutoResumeAtMs: Long = -1L
+        private set
+
+    fun onUserPause() {
+        userPaused = true
+    }
+
+    fun onUserPlay() {
+        userPaused = false
+        autoResumeAttempts = 0
+        lastAutoResumeAtMs = -1L
+    }
+
+    fun onTrackEnded() {
+        userPaused = true
+    }
+
+    fun onStablePlaying() {
+        userPaused = false
+        autoResumeAttempts = 0
+    }
+
+    /**
+     * Evaluates an unexpected HTML5 pause event.
+     * Returns true if auto-resume should be attempted (and pause UI notification held briefly),
+     * or false if the paused state should be emitted immediately to the UI.
+     */
+    fun shouldAttemptAutoResume(
+        isEnded: Boolean,
+        currentTimeSec: Double,
+        nowMs: Long,
+    ): Boolean {
+        if (userPaused || isEnded || currentTimeSec <= 0.2) return false
+        if (autoResumeAttempts >= maxAutoResumeAttempts) return false
+        if (lastAutoResumeAtMs >= 0L && (nowMs - lastAutoResumeAtMs) < autoResumeCooldownMs) {
+            return false
+        }
+        autoResumeAttempts++
+        lastAutoResumeAtMs = nowMs
+        return true
+    }
+
+    companion object {
+        const val DEFAULT_MAX_AUTO_RESUME_ATTEMPTS = 3
+        const val DEFAULT_AUTO_RESUME_COOLDOWN_MS = 650L
+    }
+}
 
 interface EmbeddedYouTubeListener {
     fun onStateChanged(isPlaying: Boolean, isBuffering: Boolean)
@@ -162,6 +224,18 @@ class EmbeddedYouTubeController {
 
     fun pause() {
         evalJsOnAllowedHost("if (window.swaraPause) window.swaraPause();")
+    }
+
+    fun onExpandedChanged(isExpanded: Boolean) {
+        if (!isExpanded) {
+            // Gently keep audio flowing after modal chrome closes without reloading the watch page
+            mainHandler.postDelayed({
+                val wv = webView ?: return@postDelayed
+                if (isWatchHost(wv.url)) {
+                    wv.evaluateJavascript("if (window.swaraEnsurePlayingIfActive) window.swaraEnsurePlayingIfActive();", null)
+                }
+            }, 140L)
+        }
     }
 
     fun stop() {
@@ -301,7 +375,7 @@ class EmbeddedYouTubeController {
         private val WATCH_PLAYER_BRIDGE_JS = """
             (function() {
                 if (window.__swaraHooked) {
-                    if (window.swaraTryPlay) window.swaraTryPlay();
+                    if (window.swaraEnsurePlayingIfActive) window.swaraEnsurePlayingIfActive();
                     return;
                 }
                 window.__swaraHooked = true;
@@ -310,6 +384,24 @@ class EmbeddedYouTubeController {
                 var endedSent = false;
                 var interactionNotified = false;
                 var lastPromptCheck = 0;
+                var autoResumeAttempts = 0;
+                var lastAutoResumeAt = 0;
+                var MAX_AUTO_RESUME = 3;
+                var AUTO_RESUME_COOLDOWN_MS = 650;
+                var PAUSE_REPORT_DEBOUNCE_MS = 350;
+                var STABLE_PLAY_RESET_MS = 2000;
+                var pendingPauseTimer = null;
+                var pendingResumeTimer = null;
+                var stablePlayTimer = null;
+
+                function clearRecoveryTimers() {
+                    if (pendingPauseTimer) { clearTimeout(pendingPauseTimer); pendingPauseTimer = null; }
+                    if (pendingResumeTimer) { clearTimeout(pendingResumeTimer); pendingResumeTimer = null; }
+                }
+
+                function clearStableTimer() {
+                    if (stablePlayTimer) { clearTimeout(stablePlayTimer); stablePlayTimer = null; }
+                }
 
                 function disableAutoplay() {
                     try {
@@ -338,9 +430,13 @@ class EmbeddedYouTubeController {
                     } catch (e) {}
                 }
 
-                function tryPlay(video) {
+                function tryPlay(video, isUserAction) {
                     if (!video) return;
-                    window.__swaraUserPaused = false;
+                    if (isUserAction) {
+                        window.__swaraUserPaused = false;
+                        autoResumeAttempts = 0;
+                        lastAutoResumeAt = 0;
+                    }
                     try {
                         video.muted = false;
                         var p = video.play();
@@ -360,6 +456,10 @@ class EmbeddedYouTubeController {
                     if (!video || video === boundVideo) return;
                     boundVideo = video;
                     endedSent = false;
+                    autoResumeAttempts = 0;
+                    lastAutoResumeAt = 0;
+                    clearRecoveryTimers();
+                    clearStableTimer();
                     window.__swaraUserPaused = false;
                     video.setAttribute('playsinline', '');
                     video.setAttribute('webkit-playsinline', '');
@@ -368,22 +468,54 @@ class EmbeddedYouTubeController {
                         endedSent = false;
                         interactionNotified = false;
                         window.__swaraUserPaused = false;
+                        clearRecoveryTimers();
+                        clearStableTimer();
+                        stablePlayTimer = setTimeout(function() {
+                            if (!video.paused && !endedSent) {
+                                autoResumeAttempts = 0;
+                            }
+                        }, STABLE_PLAY_RESET_MS);
                         SwaraBridge.onState(true, false);
                     });
                     video.addEventListener('play', function() {
                         window.__swaraUserPaused = false;
+                        clearRecoveryTimers();
                         SwaraBridge.onState(true, video.readyState < 3);
                     });
                     video.addEventListener('pause', function() {
-                        if (!endedSent && !video.ended) {
-                            if (!window.__swaraUserPaused && video.currentTime > 0.2) {
-                                // Unexpected pause triggered by WebView resize/visibility change — resume silently
-                                setTimeout(function() {
-                                    if (!window.__swaraUserPaused && !endedSent && video.paused) {
-                                        tryPlay(video);
-                                    }
-                                }, 180);
-                            }
+                        clearStableTimer();
+                        if (endedSent || video.ended) return;
+
+                        if (window.__swaraUserPaused) {
+                            clearRecoveryTimers();
+                            SwaraBridge.onState(false, false);
+                            return;
+                        }
+
+                        var now = Date.now();
+                        var canRetry = video.currentTime > 0.2 &&
+                            autoResumeAttempts < MAX_AUTO_RESUME &&
+                            (lastAutoResumeAt === 0 || (now - lastAutoResumeAt) >= AUTO_RESUME_COOLDOWN_MS);
+
+                        if (canRetry) {
+                            autoResumeAttempts++;
+                            lastAutoResumeAt = now;
+                            clearRecoveryTimers();
+                            // Delay emitting paused state slightly so successful silent recovery causes zero UI flicker
+                            pendingResumeTimer = setTimeout(function() {
+                                pendingResumeTimer = null;
+                                if (!window.__swaraUserPaused && !endedSent && video.paused) {
+                                    tryPlay(video, false);
+                                }
+                            }, 160);
+                            pendingPauseTimer = setTimeout(function() {
+                                pendingPauseTimer = null;
+                                if (!endedSent && video.paused) {
+                                    SwaraBridge.onState(false, false);
+                                }
+                            }, PAUSE_REPORT_DEBOUNCE_MS);
+                        } else {
+                            clearRecoveryTimers();
                             SwaraBridge.onState(false, false);
                         }
                     });
@@ -394,52 +526,81 @@ class EmbeddedYouTubeController {
                         if (!endedSent) {
                             endedSent = true;
                             window.__swaraUserPaused = true;
+                            clearRecoveryTimers();
+                            clearStableTimer();
                             video.pause();
                             SwaraBridge.onEnded();
                         }
                     });
                     video.addEventListener('timeupdate', function() {
-                        if (video.duration > 0 && !endedSent) {
+                        if (video.duration > 0 && !endedSent && !video.paused) {
                             SwaraBridge.onProgress(video.currentTime || 0, video.duration || 0);
                         }
                     });
                     video.addEventListener('error', function() {
+                        clearRecoveryTimers();
                         SwaraBridge.onNeedsInteraction("Stream blocked in Web Player — tap Show Player.");
                     });
 
                     disableAutoplay();
-                    tryPlay(video);
+                    tryPlay(video, true);
                 }
 
-                // Prevent mobile YouTube visibility listeners from forcing a pause when hidden off-screen
+                // Prevent mobile YouTube visibility/pagehide listeners from forcing a pause when hidden behind UI
                 try {
                     Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
                     Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
+                    var blockVisibility = function(ev) {
+                        try { ev.stopImmediatePropagation(); } catch (e) {}
+                    };
+                    document.addEventListener('visibilitychange', blockVisibility, true);
+                    document.addEventListener('webkitvisibilitychange', blockVisibility, true);
+                    window.addEventListener('pagehide', blockVisibility, true);
                 } catch (e) {}
 
+                window.swaraEnsurePlayingIfActive = function() {
+                    if (window.__swaraUserPaused || endedSent) return;
+                    var v = document.querySelector('video');
+                    if (v) {
+                        if (v !== boundVideo) {
+                            bindVideo(v);
+                        } else if (v.paused && !v.ended) {
+                            tryPlay(v, false);
+                        }
+                    }
+                };
                 window.swaraTryPlay = function() {
                     var v = document.querySelector('video');
                     if (v) {
                         bindVideo(v);
-                        tryPlay(v);
+                        tryPlay(v, true);
                     }
                 };
                 window.swaraPlay = function() {
+                    clearRecoveryTimers();
                     window.__swaraUserPaused = false;
+                    autoResumeAttempts = 0;
+                    lastAutoResumeAt = 0;
                     var v = document.querySelector('video');
-                    if (v) tryPlay(v);
+                    if (v) tryPlay(v, true);
                 };
                 window.swaraPause = function() {
+                    clearRecoveryTimers();
+                    clearStableTimer();
                     window.__swaraUserPaused = true;
                     var v = document.querySelector('video');
                     if (v) v.pause();
+                    SwaraBridge.onState(false, false);
                 };
                 window.swaraStop = function() {
+                    clearRecoveryTimers();
+                    clearStableTimer();
                     window.__swaraUserPaused = true;
                     var v = document.querySelector('video');
                     if (v) {
                         try { v.pause(); v.currentTime = 0; } catch (e) {}
                     }
+                    SwaraBridge.onState(false, false);
                 };
                 window.swaraSeek = function(seconds) {
                     var v = document.querySelector('video');
@@ -461,24 +622,26 @@ class EmbeddedYouTubeController {
                     var v = document.querySelector('video');
                     if (v) {
                         if (v !== boundVideo) bindVideo(v);
-                        if (v.duration > 0 && !endedSent) {
+                        if (v.duration > 0 && !endedSent && !v.paused) {
                             SwaraBridge.onProgress(v.currentTime || 0, v.duration || 0);
                         }
-                        if (v.paused) detectPrompt();
+                        if (v.paused && !window.__swaraUserPaused) detectPrompt();
                     } else {
                         detectPrompt();
                     }
-                }, 400);
+                }, 500);
             })();
         """.trimIndent()
     }
 }
 
 /**
- * Single persistent WebView host keeping the watch-page HTML5 player alive in the exact
- * same Compose slot whether collapsed (hidden audio mode) or expanded (interactive modal).
+ * Single persistent WebView host keeping the watch-page HTML5 player at a constant full-size
+ * viewport behind the opaque Swara UI when collapsed, and raised above the UI when expanded.
+ * Opening or closing the modal (X) never resizes, translates, or drops alpha on the WebView,
+ * preventing Chromium/YouTube visibility pauses and play/pause loops.
  */
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun EmbeddedYouTubeWebViewHost(
     controller: EmbeddedYouTubeController,
@@ -491,49 +654,127 @@ fun EmbeddedYouTubeWebViewHost(
 ) {
     if (!isActive) return
 
+    val touchAllowed = remember { AtomicBoolean(isExpanded) }
+    LaunchedEffect(isExpanded) {
+        touchAllowed.set(isExpanded)
+        controller.onExpandedChanged(isExpanded)
+    }
+
     DisposableEffect(controller) {
         onDispose {
             controller.detach()
         }
     }
 
-    // Keep a valid 320x180 viewport off-screen when collapsed instead of shrinking to 2dp,
-    // so Chromium/YouTube keeps its HTML5 video decoder surface alive and audio never pauses!
-    val outerModifier = if (isExpanded) {
-        modifier
+    // Constant full-size container anchored at (0, 0) behind UI when collapsed (via zIndex in parent).
+    // Header chrome is overlaid as a sibling so toggling isExpanded causes ZERO WebView re-measure.
+    Box(
+        modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f))
-            .clickable(onClick = onCollapse)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 20.dp)
-    } else {
-        modifier
-            .size(width = 320.dp, height = 180.dp)
-            .graphicsLayer {
-                translationX = -10_000f
-                alpha = 0.01f
-            }
-    }
+            .then(
+                if (isExpanded) {
+                    Modifier.background(SwaraSheetBackground)
+                } else {
+                    Modifier
+                }
+            ),
+    ) {
+        // Stable WebView slot: exact same bounds, scale, alpha, and layerType whether open or closed
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(top = 60.dp),
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { context ->
+                    val useSoftwareLayer = EmbeddedYouTubeController.isSoftwareEmulator()
+                    WebView(context).apply {
+                        setLayerType(
+                            if (useSoftwareLayer) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
+                            null,
+                        )
+                        isFocusable = isExpanded
+                        isFocusableInTouchMode = isExpanded
+                        importantForAccessibility = if (isExpanded) {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                        } else {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        }
+                        setOnTouchListener { _, _ -> !touchAllowed.get() }
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = true
+                            mediaPlaybackRequiresUserGesture = false
+                            cacheMode = WebSettings.LOAD_DEFAULT
+                            userAgentString =
+                                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+                        }
+                        runCatching {
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        }
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val url = request?.url?.toString()
+                                return !EmbeddedYouTubeController.isAllowedNavigation(url)
+                            }
 
-    val cardModifier = if (isExpanded) {
-        Modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(24.dp))
-            .background(SwaraSheetBackground)
-            .border(1.dp, SwaraGlassBorderBright, RoundedCornerShape(24.dp))
-            .clickable(enabled = false) {}
-    } else {
-        Modifier.fillMaxSize()
-    }
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                controller.injectWatchHookIfAllowed(view)
+                            }
 
-    Box(modifier = outerModifier, contentAlignment = Alignment.Center) {
-        Column(modifier = cardModifier) {
-            if (isExpanded) {
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                controller.handleRendererCrash(view)
+                                return true
+                            }
+                        }
+                        addJavascriptInterface(controller.JsBridge(), "SwaraBridge")
+                        controller.attach(this)
+                    }
+                },
+                update = { view ->
+                    // Update interactivity only — never change layout, visibility, or layer type
+                    touchAllowed.set(isExpanded)
+                    view.isFocusable = isExpanded
+                    view.isFocusableInTouchMode = isExpanded
+                    view.importantForAccessibility = if (isExpanded) {
+                        View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    } else {
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    }
+                    if (!isExpanded) {
+                        view.clearFocus()
+                    }
+                },
+            )
+        }
+
+        // Sibling modal chrome overlay — adding/removing this never resizes or moves the WebView
+        if (isExpanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(SwaraSheetBackground)
+                    .statusBarsPadding(),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .height(60.dp)
+                        .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -544,9 +785,11 @@ fun EmbeddedYouTubeWebViewHost(
                             color = SwaraTextPrimary,
                         )
                         Text(
-                            text = "Tap Play or accept prompt if paused",
+                            text = "Tutup (X) untuk lanjut dengar di latar belakang",
                             style = MaterialTheme.typography.bodySmall,
                             color = SwaraTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -591,7 +834,7 @@ fun EmbeddedYouTubeWebViewHost(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "Swara login (Firebase) is separate from YouTube Web cookies. Connect YouTube once to pass bot checks.",
+                            text = "Swara login (Firebase) terpisah dari cookie YouTube Web. Hubungkan YouTube sekali jika diminta verifikasi.",
                             style = MaterialTheme.typography.bodySmall,
                             color = SwaraTextSecondary,
                             modifier = Modifier.weight(1f),
@@ -603,75 +846,13 @@ fun EmbeddedYouTubeWebViewHost(
                         )
                     }
                 }
-            }
 
-            Box(
-                modifier = if (isExpanded) {
-                    Modifier
+                Box(
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f)
-                } else {
-                    Modifier.fillMaxSize()
-                }
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { context ->
-                        // Never flip HARDWARE <-> SOFTWARE layer on collapse/expand (flips kill HTML5 media playback)
-                        val useSoftwareLayer = EmbeddedYouTubeController.isSoftwareEmulator()
-                        WebView(context).apply {
-                            setLayerType(
-                                if (useSoftwareLayer) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
-                                null,
-                            )
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                databaseEnabled = true
-                                mediaPlaybackRequiresUserGesture = false
-                                cacheMode = WebSettings.LOAD_DEFAULT
-                                userAgentString =
-                                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
-                            }
-                            runCatching {
-                                CookieManager.getInstance().setAcceptCookie(true)
-                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                            }
-                            webChromeClient = WebChromeClient()
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val url = request?.url?.toString()
-                                    return !EmbeddedYouTubeController.isAllowedNavigation(url)
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    controller.injectWatchHookIfAllowed(view)
-                                }
-
-                                override fun onRenderProcessGone(
-                                    view: WebView?,
-                                    detail: RenderProcessGoneDetail?
-                                ): Boolean {
-                                    controller.handleRendererCrash(view)
-                                    return true
-                                }
-                            }
-                            addJavascriptInterface(controller.JsBridge(), "SwaraBridge")
-                            controller.attach(this)
-                        }
-                    },
-                    update = { _ ->
-                        // Keep WebView layer type constant across collapse/expand transitions so playback stays uninterrupted.
-                    }
+                        .height(1.dp)
+                        .background(SwaraGlassBorder),
                 )
-            }
-
-            if (isExpanded) {
-                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }

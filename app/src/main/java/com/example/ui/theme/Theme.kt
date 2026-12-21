@@ -10,8 +10,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 private val SwaraDarkColorScheme = darkColorScheme(
     primary = SwaraTextPrimary,
     onPrimary = SwaraBackground,
-    secondary = SwaraTextSecondary,
+    primaryContainer = SwaraForestMuted,
+    onPrimaryContainer = SwaraTextPrimary,
+    secondary = SwaraForestAccent,
     onSecondary = SwaraBackground,
+    secondaryContainer = SwaraForestMuted,
+    onSecondaryContainer = SwaraTextPrimary,
     tertiary = SwaraTextMuted,
     background = SwaraBackground,
     onBackground = SwaraTextPrimary,

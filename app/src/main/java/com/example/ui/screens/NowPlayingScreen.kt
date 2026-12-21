@@ -164,6 +164,18 @@ fun NowPlayingScreen(
     onOpenStreamInfo: () -> Unit,
     onOpenLyricsSheet: () -> Unit,
     onCloseLyricsSheet: () -> Unit,
+    downloadStatus: com.example.model.DownloadStatus = com.example.model.DownloadStatus.IDLE,
+    isAmbientModeOpen: Boolean = false,
+    onOpenQueueSheet: () -> Unit = {},
+    onOpenAudioSettings: () -> Unit = {},
+    onToggleAmbientMode: () -> Unit = {},
+    onCloseAmbientMode: () -> Unit = {},
+    onPlayNext: () -> Unit = {},
+    onAddToQueue: () -> Unit = {},
+    onPlaySimilar: () -> Unit = {},
+    onAddToPlaylist: () -> Unit = {},
+    onDownload: () -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
 ) {
     BackHandler(onBack = onClose)
 
@@ -251,10 +263,27 @@ fun NowPlayingScreen(
         backdropState.invalidate()
     }
 
-    val centerCodecLabel = remember(streamMetadata, isExtractingStream) {
+    val activeSourceLabel = remember(streamMetadata, track.provider) {
         when {
-            isExtractingStream -> "Memuat stream…"
-            streamMetadata == null -> "OPUS • Auto"
+            !streamMetadata?.sourceLabel.isNullOrBlank() -> streamMetadata?.sourceLabel.orEmpty()
+            streamMetadata?.extractionSource?.contains("Monochrome", ignoreCase = true) == true -> "MONOCHROME"
+            streamMetadata?.extractionSource?.contains("Audius", ignoreCase = true) == true -> "AUDIUS"
+            streamMetadata?.extractionSource?.contains("Lokal", ignoreCase = true) == true ||
+                streamMetadata?.extractionSource?.contains("Offline", ignoreCase = true) == true -> "LOCAL"
+            streamMetadata?.extractionSource?.contains("YouTube", ignoreCase = true) == true ||
+                streamMetadata?.extractionSource?.contains("InnerTube", ignoreCase = true) == true ||
+                streamMetadata?.extractionSource?.contains("NewPipe", ignoreCase = true) == true ||
+                streamMetadata?.extractionSource?.contains("Piped", ignoreCase = true) == true ||
+                streamMetadata?.extractionSource?.contains("Invidious", ignoreCase = true) == true -> "YOUTUBE MUSIC"
+            else -> track.sourceBadgeLabel
+        }
+    }
+
+    val centerCodecLabel = remember(streamMetadata, isExtractingStream, isBuffering, activeSourceLabel) {
+        when {
+            isExtractingStream -> "Mencari stream…"
+            isBuffering && streamMetadata != null -> "Buffering audio…"
+            streamMetadata == null -> "$activeSourceLabel • Memuat…"
             streamMetadata.bitrateKbps > 0 -> "${streamMetadata.badgeCodec} • ${streamMetadata.bitrateKbps} kbps"
             streamMetadata.badgeLabel.isNotBlank() -> streamMetadata.badgeLabel
             else -> streamMetadata.extractionSource
@@ -321,8 +350,8 @@ fun NowPlayingScreen(
                             colors = listOf(
                                 animatedDominant.copy(alpha = topAlpha),
                                 animatedDominant.copy(alpha = midAlpha),
-                                Color(0xFF0A0A0D).copy(alpha = 0.86f),
-                                Color(0xFF09090C).copy(alpha = 0.94f),
+                                Color(0xFF07140F).copy(alpha = 0.86f),
+                                Color(0xFF06110D).copy(alpha = 0.95f),
                             )
                         )
                     ),
@@ -375,12 +404,13 @@ fun NowPlayingScreen(
                     ) {
                         Text(
                             text = when {
-                                isExtractingStream -> "Menyiapkan audio…"
-                                streamMetadata?.isFallback == true -> "Lagu sekarang • Cadangan"
-                                else -> "Lagu sekarang"
+                                isExtractingStream -> "Mencari stream…"
+                                isBuffering -> "Buffering audio…"
+                                streamMetadata?.isFallback == true -> "SOURCE: $activeSourceLabel • Cadangan"
+                                else -> "SOURCE: $activeSourceLabel"
                             },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = SwaraTextPrimary.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = SwaraMonoFont),
+                            color = SwaraTextPrimary.copy(alpha = 0.78f),
                             maxLines = 1,
                         )
                         Text(
@@ -574,7 +604,7 @@ fun NowPlayingScreen(
                                 .basicMarquee(),
                         )
                         Text(
-                            text = track.artist,
+                            text = if (track.album.isNotBlank()) "${track.artist} • ${track.album}" else track.artist,
                             style = MaterialTheme.typography.bodyLarge,
                             color = SwaraTextPrimary.copy(alpha = 0.72f),
                             maxLines = 1,
@@ -736,7 +766,7 @@ fun NowPlayingScreen(
                     }
 
                     IconButton(
-                        onClick = onOpenStreamInfo,
+                        onClick = onOpenAudioSettings,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .size(52.dp)
@@ -777,7 +807,7 @@ fun NowPlayingScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(20.dp))
                                 .clickable {
-                                    if (nextTrack != null) onSkipNext() else onOpenLyricsSheet()
+                                    onOpenQueueSheet()
                                 }
                                 .padding(vertical = 4.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -853,118 +883,46 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Floating Liquid Glass "..." popup menu (concise: Info, Disukai, Share only)
+            // Full 12-item More Options Bottom Sheet (all real actions)
+            if (isMoreMenuOpen) {
+                MoreOptionsBottomSheet(
+                    track = track,
+                    isLiked = isLiked,
+                    downloadStatus = downloadStatus,
+                    onSongInfo = onOpenStreamInfo,
+                    onAudioSettings = onOpenAudioSettings,
+                    onToggleAmbientMode = onToggleAmbientMode,
+                    onPlayNext = onPlayNext,
+                    onAddToQueue = onAddToQueue,
+                    onPlaySimilar = onPlaySimilar,
+                    onAddToPlaylist = onAddToPlaylist,
+                    onDownload = onDownload,
+                    onToggleLike = onToggleLike,
+                    onOpenLibrary = {
+                        onOpenLibrary()
+                        onClose()
+                    },
+                    onShare = shareTrack,
+                    onViewLyrics = onOpenLyricsSheet,
+                    onDismiss = { isMoreMenuOpen = false },
+                )
+            }
+
+            // Fullscreen calm Ambient Mode overlay
             AnimatedVisibility(
-                visible = isMoreMenuOpen,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(120)),
+                visible = isAmbientModeOpen,
+                enter = fadeIn(tween(280)),
+                exit = fadeOut(tween(220)),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { isMoreMenuOpen = false },
-                        ),
-                    contentAlignment = Alignment.TopEnd,
-                ) {
-                    val menuScale by animateFloatAsState(
-                        targetValue = if (isMoreMenuOpen) 1f else 0.92f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                        label = "more_menu_scale",
-                    )
-                    Surface(
-                        modifier = Modifier
-                            .statusBarsPadding()
-                            .padding(top = 74.dp, end = 20.dp)
-                            .width(248.dp)
-                            .graphicsLayer {
-                                scaleX = menuScale
-                                scaleY = menuScale
-                                transformOrigin = TransformOrigin(1f, 0f)
-                            }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {},
-                            )
-                            .testTag("now_playing_more_menu"),
-                        shape = RoundedCornerShape(24.dp),
-                        color = SwaraSheetBackground.copy(alpha = 0.94f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                        shadowElevation = 18.dp,
-                    ) {
-                        Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                            // Mini track preview header
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                AsyncImage(
-                                    model = track.thumbnailUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(10.dp)),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = track.title,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = SwaraTextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = track.artist,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SwaraTextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
-
-                            MoreMenuRow(
-                                label = "Info lagu & sumber",
-                                icon = Icons.Rounded.Info,
-                                onClick = {
-                                    isMoreMenuOpen = false
-                                    onOpenStreamInfo()
-                                },
-                                modifier = Modifier.testTag("more_menu_info"),
-                            )
-                            MoreMenuRow(
-                                label = if (isLiked) "Hapus dari disukai" else "Disukai",
-                                icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                iconTint = if (isLiked) SwaraHeartRed else SwaraTextPrimary,
-                                onClick = {
-                                    isMoreMenuOpen = false
-                                    onToggleLike()
-                                },
-                                modifier = Modifier.testTag("more_menu_like"),
-                            )
-                            MoreMenuRow(
-                                label = "Share",
-                                icon = Icons.Rounded.Share,
-                                onClick = {
-                                    isMoreMenuOpen = false
-                                    shareTrack()
-                                },
-                                modifier = Modifier.testTag("more_menu_share"),
-                            )
-                        }
-                    }
-                }
+                AmbientModeOverlay(
+                    track = track,
+                    dominantColor = animatedDominant,
+                    isPlaying = isPlaying,
+                    activeLyricLine = currentLyricPreview,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onExit = onCloseAmbientMode,
+                )
             }
         }
     }

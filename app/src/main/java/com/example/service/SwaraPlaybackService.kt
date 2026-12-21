@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -28,15 +29,17 @@ class SwaraPlaybackService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        // Dynamically apply the active InnerTube client's User-Agent per stream request
-        val dataSourceFactory = DataSource.Factory {
+        // Dynamically apply the active InnerTube client's User-Agent per HTTP stream request,
+        // while DefaultDataSource also handles local content:// (MediaStore) and file:// (downloads).
+        val httpDataSourceFactory = DataSource.Factory {
             DefaultHttpDataSource.Factory()
                 .setUserAgent(StreamPlaybackHeaders.activeUserAgent)
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(20_000)
+                .setConnectTimeoutMs(8_000)
+                .setReadTimeoutMs(12_000)
                 .createDataSource()
         }
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))

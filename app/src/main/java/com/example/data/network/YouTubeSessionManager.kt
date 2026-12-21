@@ -2,6 +2,7 @@ package com.example.data.network
 
 import android.content.Context
 import android.webkit.CookieManager
+import com.example.model.AudioSourcePriority
 import com.example.model.LiquidGlassIntensity
 import com.example.model.PlaybackEngineMode
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,14 @@ class YouTubeSessionManager(context: Context) {
         LiquidGlassIntensity.fromStoredName(prefs.getString(KEY_GLASS_INTENSITY, null))
     )
     val glassIntensity: StateFlow<LiquidGlassIntensity> = _glassIntensity.asStateFlow()
+
+    private val _audioSourcePriority = MutableStateFlow(
+        AudioSourcePriority.fromStoredName(prefs.getString(KEY_AUDIO_SOURCE_PRIORITY, null))
+    )
+    val audioSourcePriority: StateFlow<AudioSourcePriority> = _audioSourcePriority.asStateFlow()
+
+    private val _customMonochromeUrl = MutableStateFlow(loadCustomMonochromeUrl())
+    val customMonochromeUrl: StateFlow<String> = _customMonochromeUrl.asStateFlow()
 
     @Volatile
     private var cachedVisitorData: String? = prefs.getString(KEY_VISITOR_DATA, null)
@@ -117,6 +126,28 @@ class YouTubeSessionManager(context: Context) {
     fun setGlassIntensity(intensity: LiquidGlassIntensity) {
         _glassIntensity.value = intensity
         prefs.edit().putString(KEY_GLASS_INTENSITY, intensity.name).apply()
+    }
+
+    fun setAudioSourcePriority(priority: AudioSourcePriority) {
+        _audioSourcePriority.value = priority
+        prefs.edit().putString(KEY_AUDIO_SOURCE_PRIORITY, priority.name).apply()
+    }
+
+    private fun loadCustomMonochromeUrl(): String {
+        val raw = prefs.getString(KEY_CUSTOM_MONOCHROME_URL, "").orEmpty()
+        return MonochromeRepository.normalizeSafeInstanceUrl(raw).orEmpty()
+    }
+
+    fun setCustomMonochromeUrl(raw: String): Boolean {
+        if (raw.isBlank()) {
+            _customMonochromeUrl.value = ""
+            prefs.edit().remove(KEY_CUSTOM_MONOCHROME_URL).apply()
+            return true
+        }
+        val normalized = MonochromeRepository.normalizeSafeInstanceUrl(raw) ?: return false
+        _customMonochromeUrl.value = normalized
+        prefs.edit().putString(KEY_CUSTOM_MONOCHROME_URL, normalized).apply()
+        return true
     }
 
     fun getYouTubeCookies(): String {
@@ -288,6 +319,8 @@ class YouTubeSessionManager(context: Context) {
         private const val KEY_CUSTOM_PROXY_URL = "custom_proxy_base_url"
         private const val KEY_AUTO_SKIP_UNAVAILABLE = "auto_skip_unavailable_tracks"
         private const val KEY_GLASS_INTENSITY = "liquid_glass_intensity"
+        private const val KEY_AUDIO_SOURCE_PRIORITY = "audio_source_priority"
+        private const val KEY_CUSTOM_MONOCHROME_URL = "custom_monochrome_base_url"
         private const val KEY_VISITOR_DATA = "yt_visitor_data"
         private const val KEY_VISITOR_TIME = "yt_visitor_time"
         private const val KEY_YT_SESSION_ACTIVE = "yt_session_active"
