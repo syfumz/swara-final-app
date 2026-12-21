@@ -1237,43 +1237,7 @@ private fun SourceFilterChipRow(
     }
 }
 
-@Composable
-private fun SourceFilterChipRow(
-    selectedFilter: SearchSourceFilter,
-    onSelectFilter: (SearchSourceFilter) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LazyRow(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(SearchSourceFilter.entries, key = { it.name }) { filter ->
-            val selected = filter == selectedFilter
-            Surface(
-                onClick = { onSelectFilter(filter) },
-                shape = RoundedCornerShape(50),
-                color = if (selected) SwaraForestAccent else Color.White.copy(alpha = 0.08f),
-                border = BorderStroke(
-                    1.dp,
-                    if (selected) SwaraForestAccent else SwaraGlassBorderBright,
-                ),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("search_filter_${filter.name.lowercase()}"),
-            ) {
-                Text(
-                    text = filter.label,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    ),
-                    color = if (selected) SwaraBackground else SwaraTextPrimary,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                )
-            }
-        }
-    }
-}
+
 
 @Composable
 private fun SectionHeader(
