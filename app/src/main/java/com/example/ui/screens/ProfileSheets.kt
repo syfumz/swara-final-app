@@ -710,7 +710,6 @@ fun ProfileSourceSheet(
                         val desc = when (provider) {
                             TrackProvider.YOUTUBE -> "Katalog utama via InnerTubeX / NewPipe / Piped"
                             TrackProvider.AUDIUS -> "Streaming penuh MP3 resmi tanpa login"
-                            TrackProvider.ARCHIVE -> "Arsip audio terbuka full-length (MP3)"
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),

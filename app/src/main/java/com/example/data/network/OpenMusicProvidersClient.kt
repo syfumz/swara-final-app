@@ -16,9 +16,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
- * Official public no-login full-length music providers used alongside YouTube Music:
+ * Official public no-login full-length music provider used alongside YouTube Music:
  * - Audius (full MP3 tracks, no API key)
- * - Internet Archive opensource_audio (full MP3 tracks, no API key)
  */
 class OpenMusicProvidersClient(
     baseClient: OkHttpClient = OkHttpDownloader.sharedClient,
@@ -67,39 +66,6 @@ class OpenMusicProvidersClient(
             }
         }
 
-    suspend fun searchInternetArchive(query: String, limit: Int = 6): Result<List<SwaraTrack>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val cleaned = query.trim().replace("\"", " ")
-                val rawQuery = "mediatype:audio AND format:\"VBR MP3\" AND collection:opensource_audio AND NOT access-restricted-item:true AND ($cleaned)"
-                val url = "https://archive.org/advancedsearch.php?q=${encode(rawQuery)}" +
-                    "&fl[]=identifier,title,creator&rows=$limit&output=json"
-                val json = JSONObject(executeGet(url))
-                val docs = json.optJSONObject("response")?.optJSONArray("docs")
-                    ?: return@runCatching emptyList()
-                val tracks = mutableListOf<SwaraTrack>()
-                for (i in 0 until docs.length()) {
-                    val doc = docs.optJSONObject(i) ?: continue
-                    val identifier = doc.optString("identifier", "").takeIf { it.isNotBlank() } ?: continue
-                    val title = doc.optString("title", "").trim().ifBlank { continue }
-                    val creator = when (val raw = doc.opt("creator")) {
-                        is String -> raw.trim()
-                        else -> doc.optJSONArray("creator")?.optString(0)?.trim().orEmpty()
-                    }.ifBlank { "Internet Archive" }
-                    tracks.add(
-                        SwaraTrack(
-                            videoUrl = "https://archive.org/details/$identifier",
-                            title = title,
-                            artist = creator,
-                            durationSeconds = 0L,
-                            thumbnailUrl = "https://archive.org/services/img/$identifier",
-                        )
-                    )
-                }
-                tracks
-            }
-        }
-
     suspend fun resolveStream(track: SwaraTrack): Result<StreamMetadata> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -127,56 +93,10 @@ class OpenMusicProvidersClient(
                             playerKind = ActivePlayerKind.EXOPLAYER,
                         )
                     }
-                    TrackProvider.ARCHIVE -> resolveInternetArchiveStream(track)
                     TrackProvider.YOUTUBE -> throw IllegalArgumentException("Use YouTube extractor for YouTube tracks.")
                 }
             }
         }
-
-    private fun resolveInternetArchiveStream(track: SwaraTrack): StreamMetadata {
-        val identifier = track.videoUrl.substringAfterLast("/").trim()
-        require(identifier.isNotBlank()) { "Invalid Internet Archive identifier." }
-        val cached = track.directStreamUrl?.takeIf { it.startsWith("https://") }
-        val streamUrl = if (cached != null) {
-            cached
-        } else {
-            val json = JSONObject(executeGet("https://archive.org/metadata/${encodePathSegment(identifier)}"))
-            val files = json.optJSONArray("files")
-                ?: throw IOException("No audio files listed for this Internet Archive item.")
-            var chosenName: String? = null
-            for (i in 0 until files.length()) {
-                val f = files.optJSONObject(i) ?: continue
-                val name = f.optString("name", "")
-                if (name.lowercase(Locale.US).endsWith(".mp3") && f.optString("private", "") != "true") {
-                    chosenName = name
-                    break
-                }
-            }
-            if (chosenName.isNullOrBlank()) {
-                throw IOException("No public MP3 stream available for this Archive item.")
-            }
-            val encodedPath = chosenName.split("/").joinToString("/") { encodePathSegment(it) }
-            "https://archive.org/download/${encodePathSegment(identifier)}/$encodedPath"
-        }
-
-        return StreamMetadata(
-            streamUrl = streamUrl,
-            codec = ".MP3",
-            badgeCodec = "MP3",
-            sampleRate = "44.1 kHz",
-            badgeSampleRate = "Full",
-            bitrate = "VBR MP3",
-            bitrateKbps = 160,
-            channelType = "Stereo",
-            containerFormat = "Internet Archive (MP3)",
-            sourceId = identifier,
-            videoUrl = track.videoUrl,
-            itag = 0,
-            extractionSource = "Internet Archive",
-            userAgent = USER_AGENT,
-            playerKind = ActivePlayerKind.EXOPLAYER,
-        )
-    }
 
     private fun executeGet(url: String): String {
         val request = Request.Builder()
@@ -203,9 +123,6 @@ class OpenMusicProvidersClient(
 
     private fun encode(raw: String): String = URLEncoder.encode(raw, "UTF-8")
 
-    private fun encodePathSegment(raw: String): String =
-        URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
-
     companion object {
         private const val AUDIUS_APP_NAME = "SwaraMusic"
         private const val USER_AGENT =
@@ -221,6 +138,10 @@ class OpenMusicProvidersClient(
             val lower = url.lowercase(Locale.US)
             return lower.startsWith("https://www.deezer.com/track/") ||
                 lower.startsWith("https://music.apple.com/track/")
+        }
+
+        internal fun isRemovedArchiveUrl(url: String): Boolean {
+            return url.lowercase(Locale.US).startsWith("https://archive.org/details/")
         }
 
         internal fun normalizeMatchText(raw: String): String {
@@ -336,7 +257,7 @@ class OpenMusicProvidersClient(
         }
 
         /**
-         * Selects the best strict full-length cross-provider fallback match (Audius or Internet Archive)
+         * Selects the best strict full-length cross-provider fallback match (Audius)
          * when YouTube cannot play a track. Returns null if no candidate matches title, artist, and duration.
          */
         internal fun pickBestFallbackMatch(
@@ -357,10 +278,9 @@ class OpenMusicProvidersClient(
         internal fun mergeUnifiedResults(
             audius: List<SwaraTrack>,
             youtube: List<SwaraTrack>,
-            archive: List<SwaraTrack>,
             maxItems: Int = 32,
         ): List<SwaraTrack> {
-            val buckets = listOf(audius, youtube, archive)
+            val buckets = listOf(youtube, audius)
             val maxLen = buckets.maxOfOrNull { it.size } ?: 0
             val seen = LinkedHashSet<String>()
             val merged = mutableListOf<SwaraTrack>()

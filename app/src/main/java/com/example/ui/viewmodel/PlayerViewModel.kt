@@ -17,11 +17,15 @@ import com.example.data.firebase.TrackActivityDoc
 import com.example.data.firebase.handleFirestoreError
 import com.example.model.ActivePlayerKind
 import com.example.model.LiquidGlassIntensity
+import com.example.model.NowPlayingMediaMode
 import com.example.model.PlaybackEngineMode
+import com.example.model.RepeatModeState
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
 import com.example.model.SyncedLyricsResult
 import com.example.model.TrackProvider
+import com.example.model.VideoStreamInfo
+import com.example.model.computeNextTrackIndex
 import com.example.service.StreamPlaybackHeaders
 import com.example.service.SwaraPlaybackService
 import com.example.ui.components.EmbeddedYouTubeController
@@ -108,7 +112,26 @@ data class PlayerUiState(
     val swaraId: String? = null,
     val isGoogleSignInLoading: Boolean = false,
     val authError: String? = null,
-)
+    val mediaMode: NowPlayingMediaMode = NowPlayingMediaMode.AUDIO,
+    val videoStreamInfo: VideoStreamInfo? = null,
+    val isLoadingVideoStream: Boolean = false,
+    val videoStreamError: String? = null,
+    val isShuffleEnabled: Boolean = false,
+    val repeatMode: RepeatModeState = RepeatModeState.OFF,
+) {
+    val nextTrack: SwaraTrack?
+        get() {
+            if (queue.size <= 1) return null
+            val idx = computeNextTrackIndex(
+                queueSize = queue.size,
+                currentIndex = currentIndex,
+                isShuffleEnabled = false,
+                repeatMode = if (repeatMode == RepeatModeState.OFF) RepeatModeState.ALL else repeatMode,
+                isAutoAdvance = false,
+            )
+            return queue.getOrNull(idx)
+        }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerViewModel(
@@ -219,6 +242,7 @@ class PlayerViewModel(
     private var mediaController: MediaController? = null
     private var progressJob: Job? = null
     private var playJob: Job? = null
+    private var videoJob: Job? = null
     private var lyricsJob: Job? = null
     private var searchJob: Job? = null
     private var bannerJob: Job? = null
@@ -264,7 +288,7 @@ class PlayerViewModel(
         override fun onEnded() {
             if (_uiState.value.activePlayerKind != ActivePlayerKind.WEB_EMBED) return
             _uiState.update { it.copy(isPlaying = false, isBuffering = false) }
-            skipNext()
+            handleTrackEnded()
         }
 
         override fun onNeedsInteraction(message: String) {
@@ -325,7 +349,7 @@ class PlayerViewModel(
                 }
                 Player.STATE_ENDED -> {
                     _uiState.update { it.copy(isBuffering = false, isPlaying = false) }
-                    skipNext()
+                    handleTrackEnded()
                 }
                 Player.STATE_IDLE -> {
                     _uiState.update { it.copy(isBuffering = false) }
@@ -717,6 +741,9 @@ class PlayerViewModel(
         val index = activeQueue.indexOfFirst { it.videoUrl == track.videoUrl }.coerceAtLeast(0)
         val modeToUse = overrideMode ?: _uiState.value.engineMode
         attemptedDirectEngines.clear()
+        videoJob?.cancel()
+        val keepVideoMode = _uiState.value.mediaMode == NowPlayingMediaMode.VIDEO &&
+            track.provider == TrackProvider.YOUTUBE
 
         _uiState.update {
             it.copy(
@@ -731,6 +758,10 @@ class PlayerViewModel(
                 playbackError = null,
                 alternativeSources = emptyList(),
                 isNowPlayingOpen = openFullScreen || it.isNowPlayingOpen,
+                mediaMode = if (keepVideoMode) NowPlayingMediaMode.VIDEO else NowPlayingMediaMode.AUDIO,
+                videoStreamInfo = null,
+                isLoadingVideoStream = false,
+                videoStreamError = null,
             )
         }
 
@@ -748,6 +779,9 @@ class PlayerViewModel(
 
         fetchLyricsForTrack(track)
         extractAndPlay(track, modeToUse, emptySet())
+        if (keepVideoMode) {
+            fetchVideoOverlayForTrack(track)
+        }
     }
 
     private fun retryExtractionWithAutoFallback(track: SwaraTrack) {
@@ -802,12 +836,12 @@ class PlayerViewModel(
                     return@launch
                 }
 
-                // No strict title+artist+duration match on Audius/Archive and direct YouTube hit fallback:
+                // No strict title+artist+duration match on Audius and direct YouTube hit fallback:
                 // if user isn't signed in to YouTube Web, auto-skip instead of getting stuck on bot check.
                 if (isWebFallback &&
                     !_uiState.value.isYouTubeSignedIn &&
                     tryAutoSkipUnavailable(
-                        "Tidak ditemukan versi yang cocok di Audius atau Archive."
+                        "Tidak ditemukan versi yang cocok di Audius."
                     )
                 ) {
                     return@launch
@@ -1164,12 +1198,100 @@ class PlayerViewModel(
         embeddedController.setVolume(clamped)
     }
 
+    private fun handleTrackEnded() {
+        val state = _uiState.value
+        val queue = state.queue
+        if (queue.isEmpty()) return
+        if (state.repeatMode == RepeatModeState.ONE) {
+            seekTo(0L)
+            if (state.activePlayerKind == ActivePlayerKind.WEB_EMBED) {
+                embeddedController.play()
+            } else {
+                mediaController?.play()
+            }
+            return
+        }
+        val nextIndex = computeNextTrackIndex(
+            queueSize = queue.size,
+            currentIndex = state.currentIndex,
+            isShuffleEnabled = state.isShuffleEnabled,
+            repeatMode = state.repeatMode,
+            isAutoAdvance = true,
+        )
+        if (nextIndex in queue.indices) {
+            playTrack(queue[nextIndex], queue)
+        }
+    }
+
+    fun setMediaMode(mode: NowPlayingMediaMode) {
+        val track = _uiState.value.currentTrack ?: return
+        if (mode == NowPlayingMediaMode.VIDEO && track.provider != TrackProvider.YOUTUBE) {
+            _uiState.update { it.copy(mediaMode = NowPlayingMediaMode.AUDIO) }
+            showTransientBanner("Mode video hanya tersedia untuk lagu YouTube")
+            return
+        }
+        _uiState.update { it.copy(mediaMode = mode, videoStreamError = null) }
+        if (mode == NowPlayingMediaMode.VIDEO && _uiState.value.videoStreamInfo == null) {
+            fetchVideoOverlayForTrack(track)
+        }
+    }
+
+    private fun fetchVideoOverlayForTrack(track: SwaraTrack) {
+        if (track.provider != TrackProvider.YOUTUBE) return
+        videoJob?.cancel()
+        videoJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingVideoStream = true, videoStreamError = null) }
+            youtubeRepository.extractBestVideoStream(track.videoUrl)
+                .onSuccess { info ->
+                    if (_uiState.value.currentTrack?.videoUrl == track.videoUrl) {
+                        _uiState.update {
+                            it.copy(
+                                videoStreamInfo = info,
+                                isLoadingVideoStream = false,
+                                videoStreamError = null,
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    if (_uiState.value.currentTrack?.videoUrl == track.videoUrl) {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingVideoStream = false,
+                                videoStreamError = err.localizedMessage ?: "Video overlay belum tersedia",
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun toggleShuffle() {
+        val next = !_uiState.value.isShuffleEnabled
+        _uiState.update { it.copy(isShuffleEnabled = next) }
+        showTransientBanner(if (next) "Shuffle aktif" else "Shuffle nonaktif")
+    }
+
+    fun cycleRepeatMode() {
+        val next = _uiState.value.repeatMode.next()
+        _uiState.update { it.copy(repeatMode = next) }
+        showTransientBanner(next.label)
+    }
+
     fun skipNext() {
         val state = _uiState.value
         val queue = state.queue
         if (queue.isEmpty()) return
-        val nextIndex = if (state.currentIndex + 1 < queue.size) state.currentIndex + 1 else 0
-        playTrack(queue[nextIndex], queue)
+        val nextIndex = computeNextTrackIndex(
+            queueSize = queue.size,
+            currentIndex = state.currentIndex,
+            isShuffleEnabled = state.isShuffleEnabled,
+            repeatMode = state.repeatMode,
+            isAutoAdvance = false,
+        )
+        if (nextIndex in queue.indices) {
+            playTrack(queue[nextIndex], queue)
+        }
     }
 
     fun skipPrevious() {
@@ -1302,6 +1424,7 @@ class PlayerViewModel(
         cloudSyncJob?.cancel()
         progressJob?.cancel()
         playJob?.cancel()
+        videoJob?.cancel()
         lyricsJob?.cancel()
         searchJob?.cancel()
         bannerJob?.cancel()

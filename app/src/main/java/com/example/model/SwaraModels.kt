@@ -47,18 +47,65 @@ enum class TrackProvider(
     val badgeLabel: String,
 ) {
     YOUTUBE("YouTube Music", "YouTube"),
-    AUDIUS("Audius", "Audius"),
-    ARCHIVE("Internet Archive", "Archive");
+    AUDIUS("Audius", "Audius");
 
     companion object {
         fun fromUrl(url: String): TrackProvider {
             val lower = url.lowercase()
             return when {
                 lower.startsWith("https://audius.co/swara-track/") -> AUDIUS
-                lower.startsWith("https://archive.org/details/") -> ARCHIVE
                 else -> YOUTUBE
             }
         }
+    }
+}
+
+enum class NowPlayingMediaMode(val label: String) {
+    AUDIO("Audio"),
+    VIDEO("Video"),
+}
+
+enum class RepeatModeState(val label: String) {
+    OFF("Repeat off"),
+    ALL("Repeat all"),
+    ONE("Repeat one");
+
+    fun next(): RepeatModeState = when (this) {
+        OFF -> ALL
+        ALL -> ONE
+        ONE -> OFF
+    }
+}
+
+/**
+ * Computes the next queue index respecting Repeat and Shuffle modes.
+ * Returns -1 when auto-advance reaches the end with RepeatModeState.OFF.
+ */
+fun computeNextTrackIndex(
+    queueSize: Int,
+    currentIndex: Int,
+    isShuffleEnabled: Boolean,
+    repeatMode: RepeatModeState,
+    isAutoAdvance: Boolean,
+    randomIndexProvider: (Int) -> Int = { size -> (0 until size).random() },
+): Int {
+    if (queueSize <= 0) return -1
+    val safeCurrent = currentIndex.coerceIn(0, queueSize - 1)
+    if (isAutoAdvance && repeatMode == RepeatModeState.ONE) {
+        return safeCurrent
+    }
+    if (queueSize == 1) {
+        return if (!isAutoAdvance || repeatMode == RepeatModeState.ALL) 0 else -1
+    }
+    if (isShuffleEnabled) {
+        val candidate = randomIndexProvider(queueSize).coerceIn(0, queueSize - 1)
+        return if (candidate == safeCurrent) (safeCurrent + 1) % queueSize else candidate
+    }
+    val next = safeCurrent + 1
+    return when {
+        next < queueSize -> next
+        !isAutoAdvance || repeatMode == RepeatModeState.ALL -> 0
+        else -> -1
     }
 }
 
@@ -121,4 +168,11 @@ data class SyncedLyricsResult(
     val lines: List<LyricLine>,
     val plainLyrics: String? = null,
     val isSynced: Boolean = false,
+)
+
+data class VideoStreamInfo(
+    val url: String,
+    val userAgent: String = "",
+    val qualityLabel: String = "",
+    val source: String = "",
 )

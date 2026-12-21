@@ -3,6 +3,7 @@ package com.example.data.network
 import com.example.model.ActivePlayerKind
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
+import com.example.model.VideoStreamInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -108,6 +109,124 @@ class PipedInvidiousClient(
                 )
             }
         }
+
+    suspend fun extractBestVideoStream(videoUrl: String): Result<VideoStreamInfo> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val videoId = SwaraTrack.extractVideoId(videoUrl)
+                require(videoId.isNotBlank()) { "Invalid YouTube video ID." }
+                ensureDirectoriesFresh()
+
+                var lastError: Throwable? = null
+                val pools = resolvePoolOrder()
+                for (pool in pools) {
+                    val ordered = when (pool) {
+                        ProxyPoolKind.PIPED -> pipedHealth.selectOrdered(pipedInstances, maxAttempts = 4)
+                        ProxyPoolKind.INVIDIOUS -> invidiousHealth.selectOrdered(invidiousInstances, maxAttempts = 4)
+                    }
+                    for (instance in ordered) {
+                        try {
+                            val info = when (pool) {
+                                ProxyPoolKind.PIPED -> fetchPipedVideoStream(instance, videoId)
+                                ProxyPoolKind.INVIDIOUS -> fetchInvidiousVideoStream(instance, videoId)
+                            }
+                            if (info != null) return@runCatching info
+                        } catch (e: Throwable) {
+                            lastError = e
+                        }
+                    }
+                }
+                throw lastError ?: IOException("Video stream unavailable from Piped/Invidious right now.")
+            }
+        }
+
+    private fun fetchPipedVideoStream(baseUrl: String, videoId: String): VideoStreamInfo? {
+        val request = Request.Builder()
+            .url("$baseUrl/streams/$videoId")
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .build()
+        fastClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw ProxyHttpException(response.code, "Piped HTTP ${response.code}")
+            val json = JSONObject(response.body?.string().orEmpty())
+            val videoStreams = json.optJSONArray("videoStreams") ?: return null
+            val candidates = mutableListOf<JSONObject>()
+            for (i in 0 until videoStreams.length()) {
+                val obj = videoStreams.optJSONObject(i) ?: continue
+                val url = obj.optString("url", "")
+                if (isPlayableAudioUrl(url) && !url.contains(".m3u8", ignoreCase = true)) {
+                    candidates.add(obj)
+                }
+            }
+            val selected = candidates.sortedWith(
+                compareBy<JSONObject>(
+                    { if (it.optString("mimeType", "").contains("mp4", true) || it.optString("format", "").contains("MP4", true)) 0 else 1 },
+                    { if (!it.optBoolean("videoOnly", true)) 0 else 1 },
+                    {
+                        val h = it.optInt("height", 0)
+                        if (h in 360..720) 0 else 1
+                    },
+                    { kotlin.math.abs(it.optInt("height", 480) - 480) },
+                )
+            ).firstOrNull() ?: return null
+            val host = baseUrl.removePrefix("https://").substringBefore("/")
+            val quality = selected.optString("quality", "").ifBlank { "Video" }
+            return VideoStreamInfo(
+                url = selected.optString("url"),
+                userAgent = USER_AGENT,
+                qualityLabel = quality,
+                source = "Piped • $host",
+            )
+        }
+    }
+
+    private fun fetchInvidiousVideoStream(baseUrl: String, videoId: String): VideoStreamInfo? {
+        val request = Request.Builder()
+            .url("$baseUrl/api/v1/videos/$videoId?local=true")
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .build()
+        fastClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw ProxyHttpException(response.code, "Invidious HTTP ${response.code}")
+            val json = JSONObject(response.body?.string().orEmpty())
+            val candidates = mutableListOf<JSONObject>()
+            val adaptive = json.optJSONArray("adaptiveFormats")
+            if (adaptive != null) {
+                for (i in 0 until adaptive.length()) {
+                    val obj = adaptive.optJSONObject(i) ?: continue
+                    val type = obj.optString("type", "")
+                    val url = obj.optString("url", "")
+                    if (type.startsWith("video/") && isPlayableAudioUrl(url) && !url.contains(".m3u8", true)) {
+                        candidates.add(obj)
+                    }
+                }
+            }
+            val muxed = json.optJSONArray("formatStreams")
+            if (muxed != null) {
+                for (i in 0 until muxed.length()) {
+                    val obj = muxed.optJSONObject(i) ?: continue
+                    val url = obj.optString("url", "")
+                    if (isPlayableAudioUrl(url) && !url.contains(".m3u8", true)) {
+                        candidates.add(obj)
+                    }
+                }
+            }
+            val selected = candidates.sortedWith(
+                compareBy<JSONObject>(
+                    { if (it.optString("type", "").contains("mp4", true) || it.optString("container", "").equals("mp4", true)) 0 else 1 },
+                    { kotlin.math.abs((it.optString("qualityLabel", "").substringBefore("p").toIntOrNull() ?: 480) - 480) },
+                )
+            ).firstOrNull() ?: return null
+            val host = baseUrl.removePrefix("https://").substringBefore("/")
+            val quality = selected.optString("qualityLabel", "").ifBlank { "Video" }
+            return VideoStreamInfo(
+                url = selected.optString("url"),
+                userAgent = USER_AGENT,
+                qualityLabel = quality,
+                source = "Invidious • $host",
+            )
+        }
+    }
 
     suspend fun searchTracks(query: String): Result<List<SwaraTrack>> =
         withContext(Dispatchers.IO) {

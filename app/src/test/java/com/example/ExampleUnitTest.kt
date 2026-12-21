@@ -5,9 +5,12 @@ import com.example.data.network.PipedInvidiousClient
 import com.example.data.network.ProxyInstanceHealthTracker
 import com.example.model.ActivePlayerKind
 import com.example.model.LiquidGlassIntensity
+import com.example.model.NowPlayingMediaMode
+import com.example.model.RepeatModeState
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
 import com.example.model.TrackProvider
+import com.example.model.computeNextTrackIndex
 import com.example.ui.components.formatDurationMs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -186,8 +189,9 @@ class ExampleUnitTest {
     fun trackProvider_fromUrl_detectsOnlyFullLengthProviders() {
         assertEquals(TrackProvider.YOUTUBE, TrackProvider.fromUrl("https://www.youtube.com/watch?v=abc"))
         assertEquals(TrackProvider.AUDIUS, TrackProvider.fromUrl("https://audius.co/swara-track/Nzw8250"))
-        assertEquals(TrackProvider.ARCHIVE, TrackProvider.fromUrl("https://archive.org/details/sample-id"))
-        assertEquals(3, TrackProvider.entries.size)
+        assertEquals(2, TrackProvider.entries.size)
+        assertTrue(OpenMusicProvidersClient.isRemovedArchiveUrl("https://archive.org/details/sample-id"))
+        assertFalse(OpenMusicProvidersClient.isRemovedArchiveUrl("https://audius.co/swara-track/Nzw8250"))
         assertTrue(OpenMusicProvidersClient.isLegacyRemovedPreviewUrl("https://www.deezer.com/track/12345"))
         assertTrue(OpenMusicProvidersClient.isLegacyRemovedPreviewUrl("https://music.apple.com/track/67890"))
         assertFalse(OpenMusicProvidersClient.isLegacyRemovedPreviewUrl("https://audius.co/swara-track/Nzw8250"))
@@ -263,14 +267,50 @@ class ExampleUnitTest {
     fun mergeUnifiedResults_interleavesAndDeduplicatesPerProvider() {
         val a1 = SwaraTrack("https://audius.co/swara-track/1", "Song One", "Artist A", 180L, "")
         val a1Dup = SwaraTrack("https://audius.co/swara-track/2", "Song One (Official Audio)", "Artist A", 180L, "")
-        val ar1 = SwaraTrack("https://archive.org/details/song-three", "Song Three", "Artist C", 210L, "")
         val y1 = SwaraTrack("https://www.youtube.com/watch?v=abc123", "Song Two", "Artist B", 200L, "")
         val merged = OpenMusicProvidersClient.mergeUnifiedResults(
             audius = listOf(a1, a1Dup),
             youtube = listOf(y1),
-            archive = listOf(ar1),
         )
-        assertEquals(listOf(a1, y1, ar1), merged)
+        assertEquals(listOf(y1, a1), merged)
+    }
+
+    @Test
+    fun computeNextTrackIndex_respectsRepeatAndShuffleModes() {
+        // Auto-advance at end with OFF stops (-1); with ALL wraps to 0; with ONE stays on current
+        assertEquals(
+            -1,
+            computeNextTrackIndex(queueSize = 3, currentIndex = 2, isShuffleEnabled = false, repeatMode = RepeatModeState.OFF, isAutoAdvance = true)
+        )
+        assertEquals(
+            0,
+            computeNextTrackIndex(queueSize = 3, currentIndex = 2, isShuffleEnabled = false, repeatMode = RepeatModeState.ALL, isAutoAdvance = true)
+        )
+        assertEquals(
+            2,
+            computeNextTrackIndex(queueSize = 3, currentIndex = 2, isShuffleEnabled = false, repeatMode = RepeatModeState.ONE, isAutoAdvance = true)
+        )
+        // Manual skip with ONE still advances cleanly
+        assertEquals(
+            0,
+            computeNextTrackIndex(queueSize = 3, currentIndex = 2, isShuffleEnabled = false, repeatMode = RepeatModeState.ONE, isAutoAdvance = false)
+        )
+        // Shuffle avoids repeating current index when queue has >1 items
+        assertEquals(
+            2,
+            computeNextTrackIndex(
+                queueSize = 3,
+                currentIndex = 1,
+                isShuffleEnabled = true,
+                repeatMode = RepeatModeState.OFF,
+                isAutoAdvance = false,
+                randomIndexProvider = { 1 },
+            )
+        )
+        assertEquals(RepeatModeState.ALL, RepeatModeState.OFF.next())
+        assertEquals(RepeatModeState.ONE, RepeatModeState.ALL.next())
+        assertEquals(RepeatModeState.OFF, RepeatModeState.ONE.next())
+        assertEquals(2, NowPlayingMediaMode.entries.size)
     }
 
     @Test

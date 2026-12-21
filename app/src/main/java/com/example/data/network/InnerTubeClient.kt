@@ -3,6 +3,7 @@ package com.example.data.network
 import com.example.model.ActivePlayerKind
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
+import com.example.model.VideoStreamInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -177,6 +178,31 @@ class InnerTubeClient(
             }
         }
 
+    suspend fun extractBestVideoStream(videoUrl: String): Result<VideoStreamInfo> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val videoId = SwaraTrack.extractVideoId(videoUrl)
+                require(videoId.isNotBlank()) { "Invalid YouTube video ID." }
+
+                val visitorData = currentSession()?.getOrFetchVisitorData(client)
+                var lastError: Throwable? = null
+
+                for (profile in PLAYER_PROFILES) {
+                    try {
+                        val videoInfo = fetchPlayerVideoStream(videoId, profile, visitorData)
+                        if (videoInfo != null) {
+                            currentSession()?.clearDirectExtractionBlock()
+                            return@runCatching videoInfo
+                        }
+                    } catch (e: Throwable) {
+                        lastError = e
+                    }
+                }
+
+                throw lastError ?: IOException("No direct video stream available from InnerTube.")
+            }
+        }
+
     private fun isBotCheckMessage(message: String): Boolean {
         return message.contains("not a bot", ignoreCase = true) ||
             message.contains("LOGIN_REQUIRED", ignoreCase = true) ||
@@ -337,6 +363,112 @@ class InnerTubeClient(
             extractionSource = "InnerTube • ${profile.name}",
             userAgent = profile.userAgent,
             playerKind = ActivePlayerKind.EXOPLAYER,
+        )
+    }
+
+    private fun fetchPlayerVideoStream(
+        videoId: String,
+        profile: ClientProfile,
+        visitorData: String?,
+    ): VideoStreamInfo? {
+        val clientObj = JSONObject().apply {
+            put("clientName", profile.name)
+            put("clientVersion", profile.version)
+            put("hl", "en")
+            put("gl", "US")
+            profile.deviceMake?.let { put("deviceMake", it) }
+            profile.deviceModel?.let { put("deviceModel", it) }
+            profile.osName?.let { put("osName", it) }
+            profile.osVersion?.let { put("osVersion", it) }
+            profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
+            put("userAgent", profile.userAgent)
+            visitorData?.let { put("visitorData", it) }
+        }
+        val contextObj = JSONObject().apply {
+            put("client", clientObj)
+            if (profile.embedUrl != null) {
+                put("thirdParty", JSONObject().apply {
+                    put("embedUrl", profile.embedUrl)
+                })
+            }
+        }
+        val bodyJson = JSONObject().apply {
+            put("context", contextObj)
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+        }
+        val headers = buildMutableHeaders(
+            origin = "https://${profile.host}",
+            clientNameHeader = profile.clientNameHeader,
+            clientVersion = profile.version,
+            visitorData = visitorData,
+            includeAuth = profile.allowAuthHeaders,
+        )
+        val responseJson = executePost(
+            url = "https://${profile.host}/youtubei/v1/player?prettyPrint=false",
+            body = bodyJson,
+            userAgent = profile.userAgent,
+            extraHeaders = headers,
+        )
+        val status = responseJson.optJSONObject("playabilityStatus")?.optString("status")
+        if (status != null && status != "OK") {
+            throw IOException("${profile.name}: $status")
+        }
+        val streamingData = responseJson.optJSONObject("streamingData") ?: return null
+        val candidates = mutableListOf<JSONObject>()
+
+        val adaptive = streamingData.optJSONArray("adaptiveFormats")
+        if (adaptive != null) {
+            for (i in 0 until adaptive.length()) {
+                val f = adaptive.optJSONObject(i) ?: continue
+                val mime = f.optString("mimeType", "")
+                val url = f.optString("url", "")
+                if (mime.startsWith("video/") && url.startsWith("https://")) {
+                    candidates.add(f)
+                }
+            }
+        }
+        val muxed = streamingData.optJSONArray("formats")
+        if (muxed != null) {
+            for (i in 0 until muxed.length()) {
+                val f = muxed.optJSONObject(i) ?: continue
+                val mime = f.optString("mimeType", "")
+                val url = f.optString("url", "")
+                if (mime.startsWith("video/") && url.startsWith("https://")) {
+                    candidates.add(f)
+                }
+            }
+        }
+        if (candidates.isEmpty()) return null
+
+        val selected = candidates.sortedWith(
+            compareBy<JSONObject>(
+                {
+                    val mime = it.optString("mimeType", "")
+                    if (mime.contains("video/mp4", true) && mime.contains("avc1", true)) 0
+                    else if (mime.contains("video/mp4", true)) 1
+                    else 2
+                },
+                {
+                    val h = it.optInt("height", 0)
+                    when {
+                        h in 360..720 -> 0
+                        h in 240..1080 -> 1
+                        else -> 2
+                    }
+                },
+                { kotlin.math.abs(it.optInt("height", 360) - 480) },
+            )
+        ).firstOrNull() ?: return null
+
+        val quality = selected.optString("qualityLabel", "")
+            .ifBlank { selected.optInt("height", 0).takeIf { it > 0 }?.let { "${it}p" } ?: "Video" }
+        return VideoStreamInfo(
+            url = selected.optString("url"),
+            userAgent = profile.userAgent,
+            qualityLabel = quality,
+            source = "InnerTube • ${profile.name}",
         )
     }
 

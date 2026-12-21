@@ -544,7 +544,7 @@ fun SearchScreen(
                     Spacer(modifier = Modifier.height(24.dp))
                     EmptyOrErrorCard(
                         title = "Full-length music across providers",
-                        subtitle = "Cari lagu dari YouTube, Audius & Internet Archive dalam satu daftar penuh — tanpa preview 30 detik.",
+                        subtitle = "Cari lagu dari YouTube & Audius dalam satu daftar penuh — tanpa preview 30 detik.",
                         icon = Icons.Rounded.Headphones,
                         modifier = Modifier.padding(horizontal = 20.dp),
                     )

@@ -5,6 +5,7 @@ import com.example.model.PlaybackEngineMode
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
 import com.example.model.TrackProvider
+import com.example.model.VideoStreamInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -16,6 +17,7 @@ import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.VideoStream
 
 /**
  * Multi-engine YouTube audio repository supporting:
@@ -62,14 +64,10 @@ class YouTubeAudioRepository(
             val audiusDeferred = async {
                 withTimeoutOrNull(5_500L) { openProviders.searchAudius(trimmed, limit = 10).getOrNull().orEmpty() }.orEmpty()
             }
-            val archiveDeferred = async {
-                withTimeoutOrNull(5_500L) { openProviders.searchInternetArchive(trimmed, limit = 8).getOrNull().orEmpty() }.orEmpty()
-            }
 
             val merged = OpenMusicProvidersClient.mergeUnifiedResults(
                 audius = audiusDeferred.await(),
                 youtube = youtubeDeferred.await(),
-                archive = archiveDeferred.await(),
             )
             Result.success(merged)
         }
@@ -80,9 +78,11 @@ class YouTubeAudioRepository(
         mode: PlaybackEngineMode = PlaybackEngineMode.AUTO,
         skipEngines: Set<PlaybackEngineMode> = emptySet(),
     ): Result<StreamMetadata> = withContext(Dispatchers.IO) {
-        if (OpenMusicProvidersClient.isLegacyRemovedPreviewUrl(track.videoUrl)) {
+        if (OpenMusicProvidersClient.isLegacyRemovedPreviewUrl(track.videoUrl) ||
+            OpenMusicProvidersClient.isRemovedArchiveUrl(track.videoUrl)
+        ) {
             return@withContext Result.failure(
-                IllegalStateException("Provider preview 30 detik sudah dihapus.")
+                IllegalStateException("Sumber lagu ini sudah tidak digunakan. Gunakan YouTube atau Audius.")
             )
         }
         if (track.provider != TrackProvider.YOUTUBE) {
@@ -92,8 +92,31 @@ class YouTubeAudioRepository(
     }
 
     /**
-     * Searches non-YouTube full-length open providers (Audius & Internet Archive) for a matching
-     * track when YouTube extraction fails. Never falls back to 30s previews.
+     * Resolves a direct video stream URL (360p-720p MP4/WebM preferred) for Swara's
+     * muted zero-gap video overlay in Now Playing. Audio remains untouched on ExoPlayer.
+     */
+    suspend fun extractBestVideoStream(videoUrl: String): Result<VideoStreamInfo> =
+        withContext(Dispatchers.IO) {
+            val innerTubeRes = innerTubeClient.extractBestVideoStream(videoUrl)
+            if (innerTubeRes.isSuccess) return@withContext innerTubeRes
+
+            val newPipeRes = extractBestVideoWithNewPipe(videoUrl)
+            if (newPipeRes.isSuccess) return@withContext newPipeRes
+
+            val pipedRes = pipedInvidiousClient.extractBestVideoStream(videoUrl)
+            if (pipedRes.isSuccess) return@withContext pipedRes
+
+            Result.failure(
+                pipedRes.exceptionOrNull()
+                    ?: newPipeRes.exceptionOrNull()
+                    ?: innerTubeRes.exceptionOrNull()
+                    ?: IllegalStateException("Mode video belum tersedia untuk lagu ini.")
+            )
+        }
+
+    /**
+     * Searches Audius for a strict full-length matching track when YouTube extraction fails.
+     * Never falls back to 30s previews.
      */
     suspend fun findAndResolveCrossProviderFallback(
         track: SwaraTrack,
@@ -105,15 +128,11 @@ class YouTubeAudioRepository(
             .ifBlank { track.title }
 
         coroutineScope {
-            val audiusDeferred = async {
-                withTimeoutOrNull(5_000L) { openProviders.searchAudius(cleanedQuery, limit = 10).getOrNull().orEmpty() }.orEmpty()
-            }
-            val archiveDeferred = async {
-                withTimeoutOrNull(5_000L) { openProviders.searchInternetArchive(cleanedQuery, limit = 6).getOrNull().orEmpty() }.orEmpty()
-            }
+            val audiusPool = withTimeoutOrNull(5_000L) {
+                openProviders.searchAudius(cleanedQuery, limit = 10).getOrNull().orEmpty()
+            }.orEmpty()
 
-            val fullPool = audiusDeferred.await() + archiveDeferred.await()
-            val orderedCandidates = fullPool
+            val orderedCandidates = audiusPool
                 .filter {
                     OpenMusicProvidersClient.isReliableFallbackMatch(
                         targetTitle = track.title,
@@ -141,7 +160,7 @@ class YouTubeAudioRepository(
             }
 
             Result.failure(
-                lastError ?: IllegalStateException("Tidak ditemukan versi yang cocok di Audius atau Archive.")
+                lastError ?: IllegalStateException("Tidak ditemukan versi yang cocok di Audius.")
             )
         }
     }
@@ -492,6 +511,37 @@ class YouTubeAudioRepository(
 
     private fun effectiveBitrate(stream: AudioStream): Int {
         return if (stream.averageBitrate > 0) stream.averageBitrate else stream.bitrate
+    }
+
+    private fun extractBestVideoWithNewPipe(videoUrl: String): Result<VideoStreamInfo> = runCatching {
+        ensureInitialized()
+        val extractor = ServiceList.YouTube.getStreamExtractor(videoUrl)
+        extractor.fetchPage()
+
+        val allVideos: List<VideoStream> = (extractor.videoOnlyStreams + extractor.videoStreams)
+            .filter { !it.content.isNullOrBlank() && it.content.startsWith("https://") }
+        require(allVideos.isNotEmpty()) { "No direct video stream available via NewPipe." }
+
+        val selected = allVideos.sortedWith(
+            compareBy<VideoStream>(
+                { if (it.format == MediaFormat.MPEG_4) 0 else 1 },
+                {
+                    val h = it.height
+                    when {
+                        h in 360..720 -> 0
+                        h in 240..1080 -> 1
+                        else -> 2
+                    }
+                },
+                { kotlin.math.abs(it.height - 480) },
+            )
+        ).first()
+
+        VideoStreamInfo(
+            url = selected.content,
+            qualityLabel = selected.resolution.ifBlank { "${selected.height}p" },
+            source = "NewPipeExtractor",
+        )
     }
 
     private fun normalizeThumbnailUrl(rawUrl: String, videoUrl: String): String {
