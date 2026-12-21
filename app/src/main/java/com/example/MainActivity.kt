@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
@@ -44,9 +45,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.model.ActivePlayerKind
+import com.example.model.LiquidGlassIntensity
 import com.example.ui.components.EmbeddedYouTubeWebViewHost
 import com.example.ui.components.FloatingMiniPlayerAndNav
 import com.example.ui.components.LocalLiquidGlassBackdrop
+import com.example.ui.components.LocalLiquidGlassIntensity
 import com.example.ui.components.YouTubeSignInDialog
 import com.example.ui.components.liquidGlassBackdropSource
 import com.example.ui.components.rememberLiquidGlassBackdropState
@@ -124,7 +127,9 @@ fun SwaraRootApp() {
     }
 
     val backdropState = rememberLiquidGlassBackdropState()
+    val useLiveBackdrop = uiState.glassIntensity != LiquidGlassIntensity.LIGHT
     LaunchedEffect(
+        useLiveBackdrop,
         uiState.activeTab,
         uiState.discoverTracks.size,
         uiState.searchResults.size,
@@ -132,13 +137,17 @@ fun SwaraRootApp() {
         likedTracks.size,
         recentlyPlayed.size,
     ) {
+        if (!useLiveBackdrop) return@LaunchedEffect
         delay(120L)
         backdropState.invalidate()
         delay(450L)
         backdropState.invalidate()
     }
 
-    CompositionLocalProvider(LocalLiquidGlassBackdrop provides backdropState) {
+    CompositionLocalProvider(
+        LocalLiquidGlassBackdrop provides backdropState,
+        LocalLiquidGlassIntensity provides uiState.glassIntensity,
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -147,7 +156,7 @@ fun SwaraRootApp() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .liquidGlassBackdropSource(backdropState),
+                    .liquidGlassBackdropSource(backdropState, enabled = useLiveBackdrop),
             ) {
                 when (uiState.activeTab) {
                     SwaraTab.HOME -> {
@@ -209,6 +218,7 @@ fun SwaraRootApp() {
                             isGoogleSignInLoading = uiState.isGoogleSignInLoading,
                             authError = uiState.authError,
                             engineMode = uiState.engineMode,
+                            glassIntensity = uiState.glassIntensity,
                             autoSkipUnavailable = uiState.autoSkipUnavailable,
                             customProxyUrl = uiState.customProxyUrl,
                             customProxyError = uiState.customProxyError,
@@ -222,6 +232,7 @@ fun SwaraRootApp() {
                             onSwaraIdCopied = viewModel::onSwaraIdCopied,
                             onSha1Copied = { viewModel.onSwaraIdCopied("SHA-1") },
                             onSelectEngineMode = viewModel::selectEngineMode,
+                            onSelectGlassIntensity = viewModel::setGlassIntensity,
                             onToggleAutoSkip = viewModel::setAutoSkipUnavailable,
                             onResetProxyCooldowns = viewModel::resetProxyCooldowns,
                             onSaveCustomProxyUrl = viewModel::saveCustomProxyUrl,
@@ -382,6 +393,7 @@ fun SwaraRootApp() {
             Snackbar(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .widthIn(max = 560.dp)
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 shape = RoundedCornerShape(18.dp),
@@ -434,6 +446,7 @@ fun SwaraRootApp() {
             Snackbar(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .widthIn(max = 560.dp)
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 shape = RoundedCornerShape(18.dp),

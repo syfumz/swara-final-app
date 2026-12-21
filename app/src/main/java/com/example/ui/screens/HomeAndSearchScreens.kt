@@ -1,9 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,10 +14,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -41,9 +44,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -88,22 +96,33 @@ fun SwaraInstantSearchBar(
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
+    var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(28.dp)
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White.copy(alpha = 0.52f) else SwaraGlassBorderBright,
+        animationSpec = tween(durationMillis = 180),
+        label = "search_bar_border",
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.08f),
+        animationSpec = tween(durationMillis = 180),
+        label = "search_bar_bg",
+    )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.08f))
-            .border(1.dp, SwaraGlassBorderBright, shape)
-            .padding(horizontal = 16.dp),
+            .background(bgColor)
+            .border(1.dp, borderColor, shape)
+            .padding(start = 16.dp, end = if (query.isNotEmpty()) 4.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = Icons.Rounded.Search,
             contentDescription = "Search",
-            tint = SwaraTextSecondary,
+            tint = if (isFocused) SwaraTextPrimary else SwaraTextSecondary,
             modifier = Modifier.size(20.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
@@ -135,6 +154,7 @@ fun SwaraInstantSearchBar(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onFocusChanged { isFocused = it.isFocused }
                     .testTag("instant_search_input"),
             )
         }
@@ -143,7 +163,6 @@ fun SwaraInstantSearchBar(
                 onClick = { onQueryChange("") },
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .size(36.dp)
                     .testTag("clear_search_button"),
             ) {
                 Icon(
@@ -188,15 +207,19 @@ fun HomeScreen(
             .background(SwaraBackground)
             .testTag("home_screen"),
         contentPadding = PaddingValues(bottom = bottomInsetPadding.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Hero + Header + Instant Search Bar
-        item {
+        item(key = "home_hero", contentType = "hero") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .let {
-                        if (searchQuery.isBlank() && spotlightTrack != null) it.height(370.dp)
-                        else it
+                        if (searchQuery.isBlank() && spotlightTrack != null) {
+                            it.heightIn(min = 344.dp)
+                        } else {
+                            it
+                        }
                     },
             ) {
                 if (searchQuery.isBlank() && spotlightTrack != null && spotlightTrack.thumbnailUrl.isNotBlank()) {
@@ -224,7 +247,9 @@ fun HomeScreen(
 
                 Column(
                     modifier = Modifier
+                        .widthIn(max = 600.dp)
                         .fillMaxWidth()
+                        .align(Alignment.TopCenter)
                         .statusBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -247,7 +272,7 @@ fun HomeScreen(
                             Text(
                                 text = "Swara",
                                 style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
                                 ),
                                 color = SwaraTextPrimary,
                             )
@@ -262,23 +287,25 @@ fun HomeScreen(
                     )
 
                     if (searchQuery.isBlank() && spotlightTrack != null) {
-                        Spacer(modifier = Modifier.height(52.dp))
-                        Text(
-                            text = "Listen again • ${spotlightTrack.artist}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SwaraTextPrimary.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = spotlightTrack.title,
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = SwaraTextPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Spacer(modifier = Modifier.height(40.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Listen again • ${spotlightTrack.artist}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SwaraTextPrimary.copy(alpha = 0.86f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = spotlightTrack.title,
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = SwaraTextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         GlassPillButton(
                             text = "Play",
                             onClick = {
@@ -295,6 +322,7 @@ fun HomeScreen(
                             },
                             modifier = Modifier.testTag("hero_play_button"),
                         )
+                        Spacer(modifier = Modifier.height(4.dp))
                     }
                 }
             }
@@ -315,21 +343,31 @@ fun HomeScreen(
         } else {
             // Recently Played Horizontal Shelf
             if (recentlyPlayed.isNotEmpty()) {
-                item {
-                    SectionHeader(
-                        title = "Recently played",
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                item(key = "home_recent_shelf", contentType = "shelf") {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 600.dp)
+                            .fillMaxWidth(),
                     ) {
-                        items(recentlyPlayed, key = { "recent_${it.videoUrl}" }) { track ->
-                            RecentSquareCard(
-                                track = track,
-                                isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
-                                onClick = { onPlayTrack(track, recentlyPlayed) },
-                            )
+                        SectionHeader(
+                            title = "Recently played",
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            items(
+                                items = recentlyPlayed,
+                                key = { "recent_${it.videoUrl}" },
+                                contentType = { "recent_card" },
+                            ) { track ->
+                                RecentSquareCard(
+                                    track = track,
+                                    isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
+                                    onClick = { onPlayTrack(track, recentlyPlayed) },
+                                )
+                            }
                         }
                     }
                 }
@@ -337,35 +375,48 @@ fun HomeScreen(
 
             // Most Played Shelf if user has history
             if (mostPlayed.isNotEmpty()) {
-                item {
+                item(key = "home_most_header", contentType = "header") {
                     SectionHeader(
                         title = "Most played",
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp),
+                        modifier = Modifier
+                            .widthIn(max = 600.dp)
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp),
                     )
                 }
-                items(mostPlayed.take(5), key = { "most_${it.videoUrl}" }) { track ->
+                items(
+                    items = mostPlayed.take(5),
+                    key = { "most_${it.videoUrl}" },
+                    contentType = { "track_row" },
+                ) { track ->
                     SwaraTrackRow(
                         track = track,
                         isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
                         isLiked = likedUrls.contains(track.videoUrl),
                         onClick = { onPlayTrack(track, mostPlayed) },
                         onToggleLike = { onToggleLike(track) },
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp),
+                        modifier = Modifier
+                            .animateItem()
+                            .widthIn(max = 600.dp)
+                            .padding(horizontal = 20.dp, vertical = 5.dp),
                     )
                 }
             }
 
             // Quick Picks / Discovery Feed
-            item {
+            item(key = "home_picks_header", contentType = "header") {
                 SectionHeader(
                     title = "Quick picks",
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp),
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp),
                 )
             }
 
             when {
                 isDiscoverLoading && discoverTracks.isEmpty() -> {
-                    item {
+                    item(key = "home_loading", contentType = "status") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -377,25 +428,34 @@ fun HomeScreen(
                     }
                 }
                 discoverError != null && discoverTracks.isEmpty() -> {
-                    item {
+                    item(key = "home_error", contentType = "status") {
                         EmptyOrErrorCard(
                             title = "Could not load tracks",
                             subtitle = discoverError,
                             actionLabel = "Retry",
                             onAction = onRetryDiscovery,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
                         )
                     }
                 }
                 else -> {
-                    items(discoverTracks, key = { "discover_${it.videoUrl}" }) { track ->
+                    items(
+                        items = discoverTracks,
+                        key = { "discover_${it.videoUrl}" },
+                        contentType = { "track_row" },
+                    ) { track ->
                         SwaraTrackRow(
                             track = track,
                             isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
                             isLiked = likedUrls.contains(track.videoUrl),
                             onClick = { onPlayTrack(track, discoverTracks) },
                             onToggleLike = { onToggleLike(track) },
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp),
+                            modifier = Modifier
+                                .animateItem()
+                                .widthIn(max = 600.dp)
+                                .padding(horizontal = 20.dp, vertical = 5.dp),
                         )
                     }
                 }
@@ -429,10 +489,12 @@ fun SearchScreen(
             .statusBarsPadding()
             .testTag("search_screen"),
         contentPadding = PaddingValues(top = 16.dp, bottom = bottomInsetPadding.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        item {
+        item(key = "search_header", contentType = "header") {
             Column(
                 modifier = Modifier
+                    .widthIn(max = 600.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -452,32 +514,41 @@ fun SearchScreen(
         }
 
         if (searchQuery.isBlank()) {
-            item {
-                SectionHeader(
-                    title = "Explore moods & artists",
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+            item(key = "search_suggestions", contentType = "suggestions") {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .fillMaxWidth(),
                 ) {
-                    items(QuickGenreQueries) { suggestion ->
-                        GlassPillButton(
-                            text = suggestion,
-                            onClick = {
-                                onSearchQueryChange(suggestion)
-                                onSearchSubmit()
-                            },
-                        )
+                    SectionHeader(
+                        title = "Explore moods & artists",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(QuickGenreQueries, key = { it }) { suggestion ->
+                            GlassPillButton(
+                                text = suggestion,
+                                onClick = {
+                                    onSearchQueryChange(suggestion)
+                                    onSearchSubmit()
+                                },
+                                modifier = Modifier.testTag(
+                                    "search_chip_${suggestion.lowercase().replace(' ', '_')}"
+                                ),
+                            )
+                        }
                     }
+                    Spacer(modifier = Modifier.height(24.dp))
+                    EmptyOrErrorCard(
+                        title = "Full-length music across providers",
+                        subtitle = "Cari lagu dari YouTube, Audius & Internet Archive dalam satu daftar penuh — tanpa preview 30 detik.",
+                        icon = Icons.Rounded.Headphones,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
                 }
-                Spacer(modifier = Modifier.height(28.dp))
-                EmptyOrErrorCard(
-                    title = "Full-length music across providers",
-                    subtitle = "Search YouTube, Audius & Internet Archive in one unified list. No 30-second previews, no login required.",
-                    icon = Icons.Rounded.Headphones,
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                )
             }
         } else {
             SearchResultSection(
@@ -515,72 +586,100 @@ fun LibraryScreen(
             .statusBarsPadding()
             .testTag("library_screen"),
         contentPadding = PaddingValues(top = 16.dp, bottom = bottomInsetPadding.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        item {
+        item(key = "library_title", contentType = "header") {
             Text(
                 text = "Library",
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                 color = SwaraTextPrimary,
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
             )
             Spacer(modifier = Modifier.height(14.dp))
         }
 
-        item {
+        item(key = "liked_header", contentType = "header") {
             SectionHeader(
                 title = "Liked songs (${likedTracks.size})",
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
             )
         }
 
         if (likedTracks.isEmpty()) {
-            item {
+            item(key = "liked_empty", contentType = "status") {
                 EmptyOrErrorCard(
-                    title = "No liked songs yet",
-                    subtitle = "Tap the heart icon on any song while listening to save it here.",
+                    title = "Belum ada lagu favorit",
+                    subtitle = "Ketuk ikon hati di lagu mana pun untuk menyimpannya di sini.",
                     icon = Icons.Rounded.Favorite,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
                 )
             }
         } else {
-            items(likedTracks, key = { "liked_${it.videoUrl}" }) { track ->
+            items(
+                items = likedTracks,
+                key = { "liked_${it.videoUrl}" },
+                contentType = { "track_row" },
+            ) { track ->
                 SwaraTrackRow(
                     track = track,
                     isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
                     isLiked = likedUrls.contains(track.videoUrl),
                     onClick = { onPlayTrack(track, likedTracks) },
                     onToggleLike = { onToggleLike(track) },
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp),
+                    modifier = Modifier
+                        .animateItem()
+                        .widthIn(max = 600.dp)
+                        .padding(horizontal = 20.dp, vertical = 5.dp),
                 )
             }
         }
 
-        item {
-            Spacer(modifier = Modifier.height(16.dp))
+        item(key = "history_header", contentType = "header") {
+            Spacer(modifier = Modifier.height(18.dp))
             SectionHeader(
                 title = "Listening history",
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
             )
         }
 
         if (recentlyPlayed.isEmpty()) {
-            item {
+            item(key = "history_empty", contentType = "status") {
                 EmptyOrErrorCard(
-                    title = "History is empty",
-                    subtitle = "Tracks you play will appear here for quick replay.",
+                    title = "Riwayat masih kosong",
+                    subtitle = "Lagu yang Anda putar akan muncul di sini agar mudah diputar ulang.",
                     icon = Icons.Rounded.History,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
                 )
             }
         } else {
-            items(recentlyPlayed, key = { "history_${it.videoUrl}" }) { track ->
+            items(
+                items = recentlyPlayed,
+                key = { "history_${it.videoUrl}" },
+                contentType = { "track_row" },
+            ) { track ->
                 SwaraTrackRow(
                     track = track,
                     isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
                     isLiked = likedUrls.contains(track.videoUrl),
                     onClick = { onPlayTrack(track, recentlyPlayed) },
                     onToggleLike = { onToggleLike(track) },
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp),
+                    modifier = Modifier
+                        .animateItem()
+                        .widthIn(max = 600.dp)
+                        .padding(horizontal = 20.dp, vertical = 5.dp),
                 )
             }
         }
@@ -599,7 +698,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.SearchResultSection(
 ) {
     when {
         isSearching -> {
-            item {
+            item(key = "search_loading", contentType = "status") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -611,35 +710,46 @@ private fun androidx.compose.foundation.lazy.LazyListScope.SearchResultSection(
             }
         }
         searchError != null -> {
-            item {
+            item(key = "search_error", contentType = "status") {
                 EmptyOrErrorCard(
-                    title = "Search failed",
+                    title = "Pencarian gagal",
                     subtitle = searchError,
                     actionLabel = "Retry",
                     onAction = onRetry,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
                 )
             }
         }
         searchResults.isEmpty() -> {
-            item {
+            item(key = "search_empty", contentType = "status") {
                 EmptyOrErrorCard(
-                    title = "No matching tracks",
-                    subtitle = "Try another song title or artist name.",
+                    title = "Lagu tidak ditemukan",
+                    subtitle = "Coba judul lagu atau nama artis yang berbeda.",
                     icon = Icons.Rounded.Search,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
                 )
             }
         }
         else -> {
-            items(searchResults, key = { "search_${it.videoUrl}" }) { track ->
+            items(
+                items = searchResults,
+                key = { "search_${it.videoUrl}" },
+                contentType = { "track_row" },
+            ) { track ->
                 SwaraTrackRow(
                     track = track,
                     isCurrentTrack = currentTrack?.videoUrl == track.videoUrl,
                     isLiked = likedUrls.contains(track.videoUrl),
                     onClick = { onPlayTrack(track, searchResults) },
                     onToggleLike = { onToggleLike(track) },
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp),
+                    modifier = Modifier
+                        .animateItem()
+                        .widthIn(max = 600.dp)
+                        .padding(horizontal = 20.dp, vertical = 5.dp),
                 )
             }
         }

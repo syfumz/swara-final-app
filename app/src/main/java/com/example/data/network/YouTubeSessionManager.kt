@@ -2,6 +2,7 @@ package com.example.data.network
 
 import android.content.Context
 import android.webkit.CookieManager
+import com.example.model.LiquidGlassIntensity
 import com.example.model.PlaybackEngineMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,11 @@ class YouTubeSessionManager(context: Context) {
         prefs.getBoolean(KEY_AUTO_SKIP_UNAVAILABLE, true)
     )
     val autoSkipUnavailable: StateFlow<Boolean> = _autoSkipUnavailable.asStateFlow()
+
+    private val _glassIntensity = MutableStateFlow(
+        LiquidGlassIntensity.fromStoredName(prefs.getString(KEY_GLASS_INTENSITY, null))
+    )
+    val glassIntensity: StateFlow<LiquidGlassIntensity> = _glassIntensity.asStateFlow()
 
     @Volatile
     private var cachedVisitorData: String? = prefs.getString(KEY_VISITOR_DATA, null)
@@ -106,6 +112,11 @@ class YouTubeSessionManager(context: Context) {
     fun setAutoSkipUnavailable(enabled: Boolean) {
         _autoSkipUnavailable.value = enabled
         prefs.edit().putBoolean(KEY_AUTO_SKIP_UNAVAILABLE, enabled).apply()
+    }
+
+    fun setGlassIntensity(intensity: LiquidGlassIntensity) {
+        _glassIntensity.value = intensity
+        prefs.edit().putString(KEY_GLASS_INTENSITY, intensity.name).apply()
     }
 
     fun getYouTubeCookies(): String {
@@ -276,6 +287,7 @@ class YouTubeSessionManager(context: Context) {
         private const val KEY_AUTO_MIGRATED_V2 = "playback_engine_auto_migrated_v2"
         private const val KEY_CUSTOM_PROXY_URL = "custom_proxy_base_url"
         private const val KEY_AUTO_SKIP_UNAVAILABLE = "auto_skip_unavailable_tracks"
+        private const val KEY_GLASS_INTENSITY = "liquid_glass_intensity"
         private const val KEY_VISITOR_DATA = "yt_visitor_data"
         private const val KEY_VISITOR_TIME = "yt_visitor_time"
         private const val KEY_YT_SESSION_ACTIVE = "yt_session_active"

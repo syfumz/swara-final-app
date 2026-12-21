@@ -16,6 +16,7 @@ import com.example.data.firebase.OperationType
 import com.example.data.firebase.TrackActivityDoc
 import com.example.data.firebase.handleFirestoreError
 import com.example.model.ActivePlayerKind
+import com.example.model.LiquidGlassIntensity
 import com.example.model.PlaybackEngineMode
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
@@ -89,6 +90,7 @@ data class PlayerUiState(
     val customProxyUrl: String = "",
     val customProxyError: String? = null,
     val autoSkipUnavailable: Boolean = true,
+    val glassIntensity: LiquidGlassIntensity = LiquidGlassIntensity.BALANCED,
     val openAlternativesSignal: Int = 0,
     val isYouTubeSignedIn: Boolean = false,
     val isSignInDialogOpen: Boolean = false,
@@ -129,6 +131,7 @@ class PlayerViewModel(
             engineMode = sessionManager.engineMode.value,
             customProxyUrl = sessionManager.customProxyUrl.value,
             autoSkipUnavailable = sessionManager.autoSkipUnavailable.value,
+            glassIntensity = sessionManager.glassIntensity.value,
             isYouTubeSignedIn = sessionManager.isSignedIn.value,
             signedInUserId = auth?.currentUser?.uid,
             userDisplayName = resolveDisplayName(auth?.currentUser),
@@ -1057,6 +1060,12 @@ class PlayerViewModel(
         showTransientBanner(
             if (enabled) "Auto-skip lagu gagal diaktifkan" else "Auto-skip lagu gagal dimatikan"
         )
+    }
+
+    fun setGlassIntensity(intensity: LiquidGlassIntensity) {
+        sessionManager.setGlassIntensity(intensity)
+        _uiState.update { it.copy(glassIntensity = intensity) }
+        showTransientBanner("Tema Liquid Glass: ${intensity.displayName}")
     }
 
     fun resetProxyCooldowns() {

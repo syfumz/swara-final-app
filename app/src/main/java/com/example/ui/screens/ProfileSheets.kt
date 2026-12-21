@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,12 +22,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -74,10 +77,18 @@ import com.example.data.firebase.getAppSigningSha1
 import com.example.data.firebase.getAppVersionName
 import com.example.data.firebase.isFirebaseConfigured
 import com.example.data.firebase.onGoogleSignInClicked
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.Brush
+import com.example.model.LiquidGlassIntensity
 import com.example.model.PlaybackEngineMode
 import com.example.model.TrackProvider
 import com.example.ui.components.GlassPillButton
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.LiquidGlassPanel
+import com.example.ui.components.liquidGlassBackdropSource
+import com.example.ui.components.rememberLiquidGlassBackdropState
+import kotlinx.coroutines.delay
 import com.example.ui.theme.SwaraBackground
 import com.example.ui.theme.SwaraGlassBorder
 import com.example.ui.theme.SwaraGlassBorderBright
@@ -126,7 +137,9 @@ fun ProfileSettingsSheet(
     ) {
         Column(
             modifier = Modifier
+                .widthIn(max = 600.dp)
                 .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
@@ -548,7 +561,9 @@ fun ProfilePlaybackSheet(
     ) {
         Column(
             modifier = Modifier
+                .widthIn(max = 600.dp)
                 .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
@@ -646,7 +661,9 @@ fun ProfileSourceSheet(
     ) {
         Column(
             modifier = Modifier
+                .widthIn(max = 600.dp)
                 .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
@@ -852,7 +869,9 @@ fun ProfileInfoSheet(
     ) {
         Column(
             modifier = Modifier
+                .widthIn(max = 600.dp)
                 .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
@@ -994,5 +1013,246 @@ private fun ProfileInfoRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfileThemeSheet(
+    glassIntensity: LiquidGlassIntensity,
+    onSelectGlassIntensity: (LiquidGlassIntensity) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val previewBackdropState = rememberLiquidGlassBackdropState()
+    LaunchedEffect(glassIntensity) {
+        delay(60L)
+        previewBackdropState.invalidate()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SwaraSheetBackground,
+        contentColor = SwaraTextPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 600.dp)
+                .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.profile_theme_sheet_title),
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = SwaraTextPrimary,
+                modifier = Modifier.testTag("profile_sheet_tema"),
+            )
+            Text(
+                text = stringResource(R.string.profile_theme_sheet_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = SwaraTextSecondary,
+            )
+
+            // Live Liquid Glass Preview Card
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(126.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .border(1.dp, SwaraGlassBorder, RoundedCornerShape(24.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .liquidGlassBackdropSource(
+                            state = previewBackdropState,
+                            enabled = glassIntensity != LiquidGlassIntensity.LIGHT,
+                        )
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF1E1B4B),
+                                    Color(0xFF0F172A),
+                                    Color(0xFF4C1D3D),
+                                )
+                            )
+                        ),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .align(Alignment.TopStart)
+                            .padding(start = 12.dp, top = 8.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF38BDF8).copy(alpha = 0.55f))
+                            .blur(18.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(104.dp)
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 4.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFFB7185).copy(alpha = 0.52f))
+                            .blur(20.dp),
+                    )
+                }
+
+                LiquidGlassPanel(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    cornerRadius = 22.dp,
+                    blurRadius = 24.dp,
+                    tintColor = Color(0xFF121216).copy(alpha = 0.36f),
+                    refractionHeight = 14.dp,
+                    refractionAmount = 18.dp,
+                    backdropState = previewBackdropState,
+                    intensity = glassIntensity,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = SwaraTextPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Preview • ${glassIntensity.displayName}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = SwaraTextPrimary,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = when (glassIntensity) {
+                                    LiquidGlassIntensity.LIGHT -> "Frosted cepat • Hemat GPU"
+                                    LiquidGlassIntensity.BALANCED -> "Blur lembut • Seimbang"
+                                    LiquidGlassIntensity.STRONG -> "Refraksi AGSL • Penuh"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SwaraTextSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = SwaraTextPrimary.copy(alpha = 0.9f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            LiquidGlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                backgroundColor = SwaraGlassSurface,
+                borderColor = SwaraGlassBorder,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LiquidGlassIntensity.entries.forEach { mode ->
+                        val selected = glassIntensity == mode
+                        val shape = RoundedCornerShape(16.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(shape)
+                                .background(
+                                    if (selected) Color.White.copy(alpha = 0.13f)
+                                    else Color.White.copy(alpha = 0.04f)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selected) SwaraGlassBorderBright else Color.Transparent,
+                                    shape,
+                                )
+                                .clickable { onSelectGlassIntensity(mode) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("theme_option_${mode.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = if (selected) SwaraTextPrimary else SwaraTextMuted,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = mode.displayName,
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                        ),
+                                        color = if (selected) SwaraTextPrimary else SwaraTextSecondary,
+                                    )
+                                    if (mode == LiquidGlassIntensity.BALANCED) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = Color.White.copy(alpha = 0.10f),
+                                            border = BorderStroke(1.dp, SwaraGlassBorder),
+                                        ) {
+                                            Text(
+                                                text = "Default",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SwaraTextPrimary,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SwaraTextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -40,14 +41,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.example.model.LiquidGlassIntensity
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * Native Compose + AGSL Liquid Glass Backdrop engine inspired by Kyant0/AndroidLiquidGlass.
- * - API 33+ (Android 13+): Real-time backdrop capture + Gaussian blur + AGSL curved lens refraction
- *   with subtle chromatic aberration, directional rim caustics, and vibrancy boost.
- * - API 31–32 (Android 12): Real-time backdrop capture + hardware Gaussian blur.
- * - API 24–30: Graceful frosted translucent glass fallback with specular rim highlights.
+ * Adapts smoothly to the user-selected [LiquidGlassIntensity]:
+ * - [LiquidGlassIntensity.LIGHT] ("Ringan"): Frosted translucent tint + specular rim only.
+ *   Skips full-screen layer capture, scroll invalidation, and AGSL shader passes for maximum FPS.
+ * - [LiquidGlassIntensity.BALANCED] ("Seimbang"): Live cached Gaussian blur + gentle curved
+ *   refraction (chromatic aberration disabled) with bucketed scroll invalidation.
+ * - [LiquidGlassIntensity.STRONG] ("Kuat"): Full live AGSL lens refraction, chromatic dispersion,
+ *   stronger directional rim caustics, and richer backdrop depth.
  */
 class LiquidGlassBackdropState(
     val contentLayer: GraphicsLayer,
@@ -61,6 +66,7 @@ class LiquidGlassBackdropState(
 }
 
 val LocalLiquidGlassBackdrop = compositionLocalOf<LiquidGlassBackdropState?> { null }
+val LocalLiquidGlassIntensity = compositionLocalOf { LiquidGlassIntensity.BALANCED }
 
 @Composable
 fun rememberLiquidGlassBackdropState(): LiquidGlassBackdropState {
@@ -69,14 +75,20 @@ fun rememberLiquidGlassBackdropState(): LiquidGlassBackdropState {
 }
 
 /**
- * Notifies the Liquid Glass panels to resample whenever a LazyColumn scrolls.
+ * Notifies Liquid Glass panels to resample when a LazyColumn scrolls.
+ * Skips observation entirely in [LiquidGlassIntensity.LIGHT] mode and buckets scroll offset
+ * to avoid reallocating or redrawing on every single pixel during flings.
  */
 @Composable
 fun BindLiquidGlassScroll(listState: LazyListState) {
     val backdrop = LocalLiquidGlassBackdrop.current ?: return
-    LaunchedEffect(listState, backdrop) {
+    val intensity = LocalLiquidGlassIntensity.current
+    if (intensity == LiquidGlassIntensity.LIGHT) return
+
+    val bucketPx = if (intensity == LiquidGlassIntensity.STRONG) 12 else 28
+    LaunchedEffect(listState, backdrop, bucketPx) {
         snapshotFlow {
-            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            listState.firstVisibleItemIndex to (listState.firstVisibleItemScrollOffset / bucketPx)
         }
             .distinctUntilChanged()
             .collect {
@@ -87,13 +99,20 @@ fun BindLiquidGlassScroll(listState: LazyListState) {
 
 /**
  * Captures the background content container into `state.contentLayer` for sampling by
- * sibling `LiquidGlassPanel` overlays. Never place a panel consuming the same `state`
- * inside this modifier's subtree.
+ * sibling `LiquidGlassPanel` overlays. When [enabled] is false (e.g., Ringan mode),
+ * bypasses recording completely for zero extra GPU overhead.
  */
-fun Modifier.liquidGlassBackdropSource(state: LiquidGlassBackdropState): Modifier =
-    this
+fun Modifier.liquidGlassBackdropSource(
+    state: LiquidGlassBackdropState,
+    enabled: Boolean = true,
+): Modifier {
+    if (!enabled) return this
+    return this
         .onGloballyPositioned { coords ->
-            state.contentOriginInWindow = coords.positionInWindow()
+            val pos = coords.positionInWindow()
+            if (state.contentOriginInWindow != pos) {
+                state.contentOriginInWindow = pos
+            }
         }
         .drawWithContent {
             state.contentLayer.record {
@@ -101,6 +120,63 @@ fun Modifier.liquidGlassBackdropSource(state: LiquidGlassBackdropState): Modifie
             }
             drawLayer(state.contentLayer)
         }
+}
+
+private class RenderEffectCache {
+    var width: Float = -1f
+    var height: Float = -1f
+    var blurPx: Float = -1f
+    var cornerPx: Float = -1f
+    var refractionHeightPx: Float = -1f
+    var refractionAmountPx: Float = -1f
+    var chromatic: Boolean = false
+    var intensity: LiquidGlassIntensity? = null
+    var effect: ComposeRenderEffect? = null
+
+    fun getOrCreate(
+        width: Float,
+        height: Float,
+        blurPx: Float,
+        cornerRadiusPx: Float,
+        refractionHeightPx: Float,
+        refractionAmountPx: Float,
+        chromaticAberration: Boolean,
+        intensity: LiquidGlassIntensity,
+        shader: RuntimeShader?,
+    ): ComposeRenderEffect? {
+        if (this.width == width &&
+            this.height == height &&
+            this.blurPx == blurPx &&
+            this.cornerPx == cornerRadiusPx &&
+            this.refractionHeightPx == refractionHeightPx &&
+            this.refractionAmountPx == refractionAmountPx &&
+            this.chromatic == chromaticAberration &&
+            this.intensity == intensity
+        ) {
+            return effect
+        }
+        val created = createLiquidGlassRenderEffect(
+            width = width,
+            height = height,
+            blurPx = blurPx,
+            cornerRadiusPx = cornerRadiusPx,
+            refractionHeightPx = refractionHeightPx,
+            refractionAmountPx = refractionAmountPx,
+            chromaticAberration = chromaticAberration,
+            shader = shader,
+        )
+        this.width = width
+        this.height = height
+        this.blurPx = blurPx
+        this.cornerPx = cornerRadiusPx
+        this.refractionHeightPx = refractionHeightPx
+        this.refractionAmountPx = refractionAmountPx
+        this.chromatic = chromaticAberration
+        this.intensity = intensity
+        this.effect = created
+        return created
+    }
+}
 
 @Composable
 fun LiquidGlassPanel(
@@ -114,21 +190,48 @@ fun LiquidGlassPanel(
     borderWidth: Dp = 1.dp,
     chromaticAberration: Boolean = true,
     backdropState: LiquidGlassBackdropState? = LocalLiquidGlassBackdrop.current,
+    intensity: LiquidGlassIntensity = LocalLiquidGlassIntensity.current,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
     val glassLayer = rememberGraphicsLayer()
+    val effectCache = remember { RenderEffectCache() }
     var panelOriginInWindow by remember { mutableStateOf(Offset.Zero) }
     var panelSizePx by remember { mutableStateOf(IntSize.Zero) }
 
-    val blurPx = with(density) { blurRadius.toPx() }
+    val blurMultiplier = when (intensity) {
+        LiquidGlassIntensity.LIGHT -> 0f
+        LiquidGlassIntensity.BALANCED -> 0.82f
+        LiquidGlassIntensity.STRONG -> 1.12f
+    }
+    val refractionMultiplier = when (intensity) {
+        LiquidGlassIntensity.LIGHT -> 0f
+        LiquidGlassIntensity.BALANCED -> 0.65f
+        LiquidGlassIntensity.STRONG -> 1.15f
+    }
+    val effectiveChromatic = chromaticAberration && intensity == LiquidGlassIntensity.STRONG
+    val rimAlphaBoost = when (intensity) {
+        LiquidGlassIntensity.LIGHT -> 0.72f
+        LiquidGlassIntensity.BALANCED -> 1.0f
+        LiquidGlassIntensity.STRONG -> 1.24f
+    }
+    val sheenAlphaBoost = when (intensity) {
+        LiquidGlassIntensity.LIGHT -> 0.75f
+        LiquidGlassIntensity.BALANCED -> 1.0f
+        LiquidGlassIntensity.STRONG -> 1.32f
+    }
+    val effectiveBorderWidth = if (intensity == LiquidGlassIntensity.STRONG) borderWidth * 1.15f else borderWidth
+
+    val blurPx = with(density) { (blurRadius * blurMultiplier).toPx() }
     val cornerPx = with(density) { cornerRadius.toPx() }
     val refractionHeightPx = with(density) { refractionHeight.toPx() }
-    val refractionAmountPx = with(density) { refractionAmount.toPx() }
-    val borderPx = with(density) { borderWidth.toPx() }
+    val refractionAmountPx = with(density) { (refractionAmount * refractionMultiplier).toPx() }
+    val borderPx = with(density) { effectiveBorderWidth.toPx() }
 
-    val lensShader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    val lensShader = remember(intensity) {
+        if (intensity != LiquidGlassIntensity.LIGHT &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
             runCatching { RuntimeShader(LIQUID_GLASS_AGSL_SHADER) }.getOrNull()
         } else {
             null
@@ -138,8 +241,10 @@ fun LiquidGlassPanel(
     Box(
         modifier = modifier
             .onGloballyPositioned { coords ->
-                panelOriginInWindow = coords.positionInWindow()
-                panelSizePx = coords.size
+                val pos = coords.positionInWindow()
+                val sz = coords.size
+                if (panelOriginInWindow != pos) panelOriginInWindow = pos
+                if (panelSizePx != sz) panelSizePx = sz
             }
             .clip(shape)
             .drawWithCache {
@@ -149,26 +254,36 @@ fun LiquidGlassPanel(
                 val borderStroke = Stroke(width = borderPx)
                 val rimBrush = Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.48f),
-                        Color.White.copy(alpha = 0.14f),
-                        Color.White.copy(alpha = 0.06f),
-                        Color.White.copy(alpha = 0.26f),
+                        Color.White.copy(alpha = (0.44f * rimAlphaBoost).coerceAtMost(0.68f)),
+                        Color.White.copy(alpha = (0.14f * rimAlphaBoost).coerceAtMost(0.26f)),
+                        Color.White.copy(alpha = (0.06f * rimAlphaBoost).coerceAtMost(0.14f)),
+                        Color.White.copy(alpha = (0.26f * rimAlphaBoost).coerceAtMost(0.42f)),
                     ),
                     start = Offset(0f, 0f),
                     end = Offset(w, h),
                 )
                 val topSheenBrush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.16f),
-                        Color.White.copy(alpha = 0.03f),
+                        Color.White.copy(alpha = (0.15f * sheenAlphaBoost).coerceAtMost(0.24f)),
+                        Color.White.copy(alpha = (0.03f * sheenAlphaBoost).coerceAtMost(0.08f)),
                         Color.Transparent,
                     ),
                     startY = 0f,
                     endY = h * 0.55f,
                 )
 
+                val fallbackTint = when (intensity) {
+                    LiquidGlassIntensity.LIGHT -> tintColor.copy(
+                        alpha = (tintColor.alpha + 0.44f).coerceIn(0.76f, 0.90f),
+                    )
+                    else -> tintColor.copy(
+                        alpha = (tintColor.alpha + 0.36f).coerceAtMost(0.86f),
+                    )
+                }
+
                 onDrawBehind {
-                    val hasBackdrop = backdropState != null &&
+                    val hasBackdrop = intensity != LiquidGlassIntensity.LIGHT &&
+                        backdropState != null &&
                         panelSizePx.width > 0 &&
                         panelSizePx.height > 0 &&
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -181,14 +296,15 @@ fun LiquidGlassPanel(
                         val relX = panelOriginInWindow.x - backdropState.contentOriginInWindow.x
                         val relY = panelOriginInWindow.y - backdropState.contentOriginInWindow.y
 
-                        glassLayer.renderEffect = createLiquidGlassRenderEffect(
+                        glassLayer.renderEffect = effectCache.getOrCreate(
                             width = w,
                             height = h,
                             blurPx = blurPx,
                             cornerRadiusPx = clampedCorner,
                             refractionHeightPx = refractionHeightPx,
                             refractionAmountPx = refractionAmountPx,
-                            chromaticAberration = chromaticAberration,
+                            chromaticAberration = effectiveChromatic,
+                            intensity = intensity,
                             shader = lensShader,
                         )
 
@@ -198,13 +314,11 @@ fun LiquidGlassPanel(
                             }
                         }
                         drawLayer(glassLayer)
+                        drawRect(color = tintColor)
                     } else {
-                        drawRect(color = tintColor.copy(alpha = (tintColor.alpha + 0.36f).coerceAtMost(0.86f)))
+                        drawRect(color = fallbackTint)
                     }
 
-                    if (hasBackdrop) {
-                        drawRect(color = tintColor)
-                    }
                     drawRect(brush = topSheenBrush)
 
                     drawRoundRect(
@@ -232,7 +346,12 @@ private fun createLiquidGlassRenderEffect(
     val safeBlur = blurPx.coerceAtLeast(1f)
     val blurEffect = RenderEffect.createBlurEffect(safeBlur, safeBlur, Shader.TileMode.CLAMP)
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null && width > 2f && height > 2f) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        shader != null &&
+        width > 2f &&
+        height > 2f &&
+        refractionAmountPx > 0.25f
+    ) {
         runCatching {
             configureLiquidLensShader(
                 shader = shader,

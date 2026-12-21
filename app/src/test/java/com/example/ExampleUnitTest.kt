@@ -4,6 +4,7 @@ import com.example.data.network.OpenMusicProvidersClient
 import com.example.data.network.PipedInvidiousClient
 import com.example.data.network.ProxyInstanceHealthTracker
 import com.example.model.ActivePlayerKind
+import com.example.model.LiquidGlassIntensity
 import com.example.model.StreamMetadata
 import com.example.model.SwaraTrack
 import com.example.model.TrackProvider
@@ -270,5 +271,18 @@ class ExampleUnitTest {
             archive = listOf(ar1),
         )
         assertEquals(listOf(a1, y1, ar1), merged)
+    }
+
+    @Test
+    fun liquidGlassIntensity_fromStoredName_parsesAndFallsBackSafely() {
+        assertEquals(LiquidGlassIntensity.LIGHT, LiquidGlassIntensity.fromStoredName("LIGHT"))
+        assertEquals(LiquidGlassIntensity.BALANCED, LiquidGlassIntensity.fromStoredName("balanced"))
+        assertEquals(LiquidGlassIntensity.STRONG, LiquidGlassIntensity.fromStoredName("Strong"))
+        assertEquals(LiquidGlassIntensity.BALANCED, LiquidGlassIntensity.fromStoredName(null))
+        assertEquals(LiquidGlassIntensity.BALANCED, LiquidGlassIntensity.fromStoredName(""))
+        assertEquals(LiquidGlassIntensity.BALANCED, LiquidGlassIntensity.fromStoredName("UNKNOWN"))
+        assertEquals("Ringan", LiquidGlassIntensity.LIGHT.displayName)
+        assertEquals("Seimbang", LiquidGlassIntensity.BALANCED.displayName)
+        assertEquals("Kuat", LiquidGlassIntensity.STRONG.displayName)
     }
 }

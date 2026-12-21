@@ -183,7 +183,8 @@ fun RecentSquareCard(
             .width(142.dp)
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
-            .padding(2.dp),
+            .padding(2.dp)
+            .testTag("recent_card_${track.videoId}"),
     ) {
         Box(
             modifier = Modifier
@@ -204,7 +205,7 @@ fun RecentSquareCard(
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.65f))
+                        .background(Color.Black.copy(alpha = 0.68f))
                         .padding(6.dp),
                 ) {
                     Icon(
@@ -219,7 +220,9 @@ fun RecentSquareCard(
         Spacer(modifier = Modifier.size(8.dp))
         Text(
             text = track.title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.SemiBold,
+            ),
             color = SwaraTextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

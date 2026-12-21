@@ -17,6 +17,31 @@ enum class ActivePlayerKind(val label: String) {
     WEB_EMBED("Web Player"),
 }
 
+enum class LiquidGlassIntensity(
+    val displayName: String,
+    val description: String,
+) {
+    LIGHT(
+        displayName = "Ringan",
+        description = "Frosted halus tanpa blur real-time • paling hemat baterai & lancar",
+    ),
+    BALANCED(
+        displayName = "Seimbang",
+        description = "Blur kaca lembut & pembiasan tipis • tajam dan tetap ringan",
+    ),
+    STRONG(
+        displayName = "Kuat",
+        description = "Refraksi AGSL penuh, aberasi kromatik & kilau tepi lebih dalam",
+    );
+
+    companion object {
+        fun fromStoredName(raw: String?): LiquidGlassIntensity {
+            if (raw.isNullOrBlank()) return BALANCED
+            return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: BALANCED
+        }
+    }
+}
+
 enum class TrackProvider(
     val displayName: String,
     val badgeLabel: String,

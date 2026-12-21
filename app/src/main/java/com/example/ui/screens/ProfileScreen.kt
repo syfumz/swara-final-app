@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.firebase.getAppVersionName
+import com.example.model.LiquidGlassIntensity
 import com.example.model.PlaybackEngineMode
 import com.example.model.TrackProvider
 import com.example.ui.components.BindLiquidGlassScroll
@@ -70,6 +72,7 @@ import com.google.firebase.auth.FirebaseUser
 
 private enum class ProfileSheetType {
     SETTINGS,
+    THEME,
     PLAYBACK,
     SOURCE,
     INFO,
@@ -87,6 +90,7 @@ fun ProfileScreen(
     isGoogleSignInLoading: Boolean,
     authError: String?,
     engineMode: PlaybackEngineMode,
+    glassIntensity: LiquidGlassIntensity,
     autoSkipUnavailable: Boolean,
     customProxyUrl: String,
     customProxyError: String?,
@@ -100,6 +104,7 @@ fun ProfileScreen(
     onSwaraIdCopied: (String) -> Unit,
     onSha1Copied: () -> Unit,
     onSelectEngineMode: (PlaybackEngineMode) -> Unit,
+    onSelectGlassIntensity: (LiquidGlassIntensity) -> Unit,
     onToggleAutoSkip: (Boolean) -> Unit,
     onResetProxyCooldowns: () -> Unit,
     onSaveCustomProxyUrl: (String) -> Unit,
@@ -127,12 +132,16 @@ fun ProfileScreen(
             bottom = bottomInsetPadding.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
             Text(
                 text = stringResource(R.string.nav_profile),
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                 color = SwaraTextPrimary,
+                modifier = Modifier
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth(),
             )
         }
 
@@ -291,6 +300,17 @@ fun ProfileScreen(
                         modifier = Modifier.padding(horizontal = 18.dp),
                     )
                     ProfileMenuRow(
+                        icon = Icons.Rounded.Palette,
+                        title = stringResource(R.string.profile_menu_theme),
+                        subtitle = "Liquid Glass • ${glassIntensity.displayName}",
+                        onClick = { activeSheet = ProfileSheetType.THEME },
+                        testTag = "profile_menu_theme",
+                    )
+                    HorizontalDivider(
+                        color = SwaraGlassBorder,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                    ProfileMenuRow(
                         icon = Icons.Rounded.GraphicEq,
                         title = stringResource(R.string.profile_menu_playback),
                         subtitle = engineMode.displayName,
@@ -347,6 +367,11 @@ fun ProfileScreen(
             onOpenInfoSheet = { activeSheet = ProfileSheetType.INFO },
             onToggleAutoSkip = onToggleAutoSkip,
             onResetProxyCooldowns = onResetProxyCooldowns,
+            onDismiss = { activeSheet = null },
+        )
+        ProfileSheetType.THEME -> ProfileThemeSheet(
+            glassIntensity = glassIntensity,
+            onSelectGlassIntensity = onSelectGlassIntensity,
             onDismiss = { activeSheet = null },
         )
         ProfileSheetType.PLAYBACK -> ProfilePlaybackSheet(

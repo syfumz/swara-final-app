@@ -31,9 +31,12 @@
     <string name="profile_engine_title">Playback engine</string>
     <string name="profile_login_google_title">Login Google</string>
     <string name="profile_menu_settings">Pengaturan</string>
+    <string name="profile_menu_theme">Tema</string>
     <string name="profile_menu_playback">Pemutaran</string>
     <string name="profile_menu_source">Source</string>
     <string name="profile_menu_info">Informasi</string>
+    <string name="profile_theme_sheet_title">Tema Liquid Glass</string>
+    <string name="profile_theme_sheet_subtitle">Pilih kekuatan efek kaca agar tampilan tetap presisi, ringan, dan lancar di perangkat Anda.</string>
     <string name="profile_yt_login_title">Login YouTube</string>
     <string name="profile_yt_login_action">Login YouTube</string>
     <string name="profile_yt_logout_action">Putuskan YouTube</string>
