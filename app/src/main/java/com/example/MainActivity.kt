@@ -164,21 +164,7 @@ fun SwaraRootApp() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Track foreground/background for safe single re-probe after manual Cloudflare verification
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, viewModel) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> viewModel.onAppForegroundChanged(true)
-                Lifecycle.Event.ON_STOP -> viewModel.onAppForegroundChanged(false)
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    val bottomContentPadding = if (uiState.currentTrack != null) 184 else 110
+        val bottomContentPadding = if (uiState.currentTrack != null) 184 else 110
     val progressFraction = if (uiState.durationMs > 0L) {
         (uiState.currentPositionMs.toFloat() / uiState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -594,56 +580,6 @@ fun SwaraRootApp() {
             }
         }
 
-        // Manual Cloudflare Verification Banner for Monochrome
-        val cloudflareChallenge = uiState.cloudflareChallenge
-        if (cloudflareChallenge != null && uiState.playbackError == null) {
-            Snackbar(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .zIndex(32f)
-                    .widthIn(max = 560.dp)
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                shape = RoundedCornerShape(18.dp),
-                containerColor = SwaraSheetBackground,
-                contentColor = SwaraTextPrimary,
-                actionOnNewLine = true,
-                action = {
-                    Row {
-                        TextButton(
-                            onClick = {
-                                val target = cloudflareChallenge.verifyUrl
-                                if (target.startsWith("https://", ignoreCase = true)) {
-                                    viewModel.markCloudflareVerifyOpened()
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
-                                        addCategory(Intent.CATEGORY_BROWSABLE)
-                                    }
-                                    runCatching { context.startActivity(intent) }
-                                }
-                            },
-                        ) {
-                            Text("Verifikasi Sekarang", color = Color.White)
-                        }
-                        TextButton(onClick = viewModel::dismissCloudflareChallenge) {
-                            Text("Tutup", color = Color.White)
-                        }
-                    }
-                },
-            ) {
-                Column {
-                    Text(
-                        text = "Verifikasi Cloudflare Diperlukan",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = SwaraTextPrimary,
-                    )
-                    Text(
-                        text = cloudflareChallenge.postReturnNote ?: cloudflareChallenge.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SwaraTextPrimary.copy(alpha = 0.85f),
-                    )
-                }
-            }
-        }
 
         // Non-intrusive playback / cloud sync error banner with quick fallback actions
         val playbackError = uiState.playbackError
