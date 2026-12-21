@@ -305,79 +305,9 @@ class YouTubeAudioRepository(
         }
     }
 
-    /**
-     * Strict Monochrome lookup for a non-Monochrome track when AudioSourcePriority.MONOCHROME
-     * is selected. Never swaps silently to a different song, remix, or cover.
-     */
-    suspend fun findAndResolveMonochromeMatch(
-        track: SwaraTrack,
-    ): Result<Pair<SwaraTrack, StreamMetadata>> = withContext(Dispatchers.IO) {
-        val cleanTitle = OpenMusicProvidersClient.normalizeMatchText(track.title)
-        val cleanArtist = OpenMusicProvidersClient.normalizeArtistText(track.artist)
-        val query = "$cleanTitle $cleanArtist".trim().ifBlank { track.title }
+    
 
-        val candidatesRes = withTimeoutOrNull(6_000L) {
-            monochromeRepository.searchTracks(query, limit = 10)
-        } ?: return@withContext Result.failure(java.io.IOException("Pencarian Monochrome timed out."))
-
-        val candidates = candidatesRes.getOrElse { return@withContext Result.failure(it) }
-        val strictMatches = candidates
-            .filter {
-                OpenMusicProvidersClient.isReliableFallbackMatch(
-                    targetTitle = track.title,
-                    targetArtist = track.artist,
-                    targetDurationSeconds = track.durationSeconds,
-                    candidate = it,
-                )
-            }
-            .sortedByDescending { OpenMusicProvidersClient.matchScore(track.title, track.artist, it) }
-            .take(2)
-
-        var lastError: Throwable? = null
-        for (candidate in strictMatches) {
-            val resolved = monochromeRepository.resolveStream(candidate)
-            if (resolved.isSuccess) {
-                return@withContext Result.success(candidate to resolved.getOrThrow())
-            }
-            lastError = resolved.exceptionOrNull()
-        }
-        Result.failure(lastError ?: IllegalStateException("Tidak ditemukan versi yang cocok di Monochrome."))
-    }
-
-    suspend fun findAndResolveYouTubeMatch(
-        track: SwaraTrack,
-        mode: PlaybackEngineMode = PlaybackEngineMode.AUTO,
-        onStatus: ((String) -> Unit)? = null,
-    ): Result<Pair<SwaraTrack, StreamMetadata>> = withContext(Dispatchers.IO) {
-        val cleanTitle = OpenMusicProvidersClient.normalizeMatchText(track.title)
-        val cleanArtist = OpenMusicProvidersClient.normalizeArtistText(track.artist)
-        val query = "$cleanTitle $cleanArtist".trim().ifBlank { track.title }
-        val candidates = withTimeoutOrNull(6_500L) {
-            searchTracks(query).getOrNull().orEmpty()
-        }.orEmpty()
-
-        val match = OpenMusicProvidersClient.pickBestFallbackMatch(
-            targetTitle = track.title,
-            targetArtist = track.artist,
-            targetDurationSeconds = track.durationSeconds,
-            fullCandidates = candidates,
-        ) ?: return@withContext Result.failure(
-            IllegalStateException("Tidak ditemukan versi yang cocok di YouTube Music.")
-        )
-
-        onStatus?.invoke("Beralih ke YouTube Music untuk lagu yang sama…")
-        val resolved = extractBestAudioStream(
-            videoUrl = match.videoUrl,
-            mode = mode,
-            onStatus = onStatus,
-        )
-        resolved.map { meta ->
-            match to meta.copy(
-                isFallback = true,
-                fallbackNote = "Fallback dari ${track.provider.displayName} ke YouTube Music",
-            )
-        }
-    }
+    
 
     suspend fun searchTracks(query: String): Result<List<SwaraTrack>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
