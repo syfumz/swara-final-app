@@ -166,13 +166,8 @@ fun GlassCircleButton(
                 tintColor = Color.White.copy(alpha = if (intensity == LiquidGlassIntensity.STRONG) 0.11f else 0.08f),
                 refractionHeight = 10.dp,
                 refractionAmount = 12.dp,
-                content = {
-                    Box(
-                        modifier = Modifier.matchParentSize(),
-                        contentAlignment = Alignment.Center,
-                        content = content,
-                    )
-                },
+                contentAlignment = Alignment.Center,
+                content = content,
             )
         } else {
             Surface(

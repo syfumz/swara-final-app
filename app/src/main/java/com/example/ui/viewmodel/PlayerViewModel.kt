@@ -775,13 +775,12 @@ class PlayerViewModel(
                 skipEngines = skipEngines,
             )
 
-            val isBotCheckWebFallback = result.getOrNull()?.playerKind == ActivePlayerKind.WEB_EMBED &&
-                result.getOrNull()?.isFallback == true &&
-                !_uiState.value.isYouTubeSignedIn
+            val isWebFallback = result.getOrNull()?.playerKind == ActivePlayerKind.WEB_EMBED &&
+                result.getOrNull()?.isFallback == true
 
             val shouldTryCrossProvider = track.provider == TrackProvider.YOUTUBE &&
                 mode == PlaybackEngineMode.AUTO &&
-                (result.isFailure || isBotCheckWebFallback)
+                (result.isFailure || isWebFallback)
 
             if (shouldTryCrossProvider) {
                 val crossFallback = youtubeRepository.findAndResolveCrossProviderFallback(track)
@@ -803,9 +802,11 @@ class PlayerViewModel(
                     return@launch
                 }
 
-                // No strict title+artist+duration match on Audius/Archive and direct YouTube hit bot check:
-                // auto-skip to the next track instead of playing the wrong song or getting stuck on bot check.
-                if (isBotCheckWebFallback && tryAutoSkipUnavailable(
+                // No strict title+artist+duration match on Audius/Archive and direct YouTube hit fallback:
+                // if user isn't signed in to YouTube Web, auto-skip instead of getting stuck on bot check.
+                if (isWebFallback &&
+                    !_uiState.value.isYouTubeSignedIn &&
+                    tryAutoSkipUnavailable(
                         "Tidak ditemukan versi yang cocok di Audius atau Archive."
                     )
                 ) {
@@ -887,7 +888,7 @@ class PlayerViewModel(
                 )
             }
             if (metadata.isFallback) {
-                showTransientBanner("Bot check • Switched to Web Player")
+                showTransientBanner("Audio cadangan YouTube aktif")
             }
             embeddedController.loadAndPlay(track.videoId)
             return

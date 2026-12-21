@@ -2,6 +2,9 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,6 +15,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +35,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
@@ -50,8 +56,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -72,12 +76,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.mutableIntStateOf
 import coil.compose.AsyncImage
 import com.example.model.LiquidGlassIntensity
 import com.example.model.StreamMetadata
@@ -386,24 +397,19 @@ fun NowPlayingScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Clean White Progress Slider + Duration Labels
+                // Sleek Liquid Glass White Progress Bar + Duration Labels
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Slider(
-                        value = effectivePositionMs.toFloat().coerceIn(0f, safeDuration.toFloat()),
-                        onValueChange = { newValue ->
+                    SwaraSlimSlider(
+                        value = (effectivePositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f),
+                        onValueChange = { fraction ->
                             isScrubbing = true
-                            scrubPosition = newValue
+                            scrubPosition = fraction * safeDuration.toFloat()
                         },
                         onValueChangeFinished = {
                             onSeekTo(scrubPosition.toLong())
                             isScrubbing = false
                         },
-                        valueRange = 0f..safeDuration.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Color.White,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-                        ),
+                        showThumb = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("playback_slider"),
@@ -533,15 +539,10 @@ fun NowPlayingScreen(
                         )
                     }
 
-                    Slider(
+                    SwaraSlimSlider(
                         value = volume.coerceIn(0f, 1f),
                         onValueChange = onVolumeChange,
-                        valueRange = 0f..1f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Color.White.copy(alpha = 0.92f),
-                            inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-                        ),
+                        showThumb = false,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("volume_slider"),
@@ -715,6 +716,109 @@ fun NowPlayingScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SwaraSlimSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    onValueChangeFinished: (() -> Unit)? = null,
+    showThumb: Boolean = true,
+) {
+    val clamped = value.coerceIn(0f, 1f)
+    var isDragging by remember { mutableStateOf(false) }
+    var trackWidthPx by remember { mutableIntStateOf(1) }
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestOnFinish by rememberUpdatedState(onValueChangeFinished)
+    val density = LocalDensity.current
+
+    val trackHeight by animateDpAsState(
+        targetValue = if (isDragging) 6.dp else 4.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "slim_slider_track_height",
+    )
+    val thumbSize by animateDpAsState(
+        targetValue = when {
+            !showThumb && !isDragging -> 0.dp
+            isDragging -> 16.dp
+            else -> 12.dp
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "slim_slider_thumb_size",
+    )
+
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(48.dp)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+            }
+            .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val fraction = (offset.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                    latestOnChange(fraction)
+                    latestOnFinish?.invoke()
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        isDragging = true
+                        val fraction = (offset.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                        latestOnChange(fraction)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val fraction = (change.position.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                        latestOnChange(fraction)
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        latestOnFinish?.invoke()
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        latestOnFinish?.invoke()
+                    },
+                )
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        // Inactive track
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(trackHeight)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.22f)),
+        ) {
+            // Active white glass track
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(clamped)
+                    .height(trackHeight)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.94f)),
+            )
+        }
+
+        // Compact circular white thumb (no vertical bar or stop-indicator dot)
+        if (thumbSize > 0.dp) {
+            val usableWidthPx = (trackWidthPx - with(density) { thumbSize.toPx() }).coerceAtLeast(0f)
+            val thumbOffsetDp = with(density) { (usableWidthPx * clamped).toDp() }
+            Box(
+                modifier = Modifier
+                    .padding(start = thumbOffsetDp)
+                    .size(thumbSize)
+                    .shadow(4.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.5f))
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
         }
     }
 }

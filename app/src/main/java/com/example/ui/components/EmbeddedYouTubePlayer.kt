@@ -49,9 +49,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -305,6 +305,7 @@ class EmbeddedYouTubeController {
                     return;
                 }
                 window.__swaraHooked = true;
+                window.__swaraUserPaused = false;
                 var boundVideo = null;
                 var endedSent = false;
                 var interactionNotified = false;
@@ -339,6 +340,7 @@ class EmbeddedYouTubeController {
 
                 function tryPlay(video) {
                     if (!video) return;
+                    window.__swaraUserPaused = false;
                     try {
                         video.muted = false;
                         var p = video.play();
@@ -358,19 +360,30 @@ class EmbeddedYouTubeController {
                     if (!video || video === boundVideo) return;
                     boundVideo = video;
                     endedSent = false;
+                    window.__swaraUserPaused = false;
                     video.setAttribute('playsinline', '');
                     video.setAttribute('webkit-playsinline', '');
 
                     video.addEventListener('playing', function() {
                         endedSent = false;
                         interactionNotified = false;
+                        window.__swaraUserPaused = false;
                         SwaraBridge.onState(true, false);
                     });
                     video.addEventListener('play', function() {
+                        window.__swaraUserPaused = false;
                         SwaraBridge.onState(true, video.readyState < 3);
                     });
                     video.addEventListener('pause', function() {
-                        if (!endedSent) {
+                        if (!endedSent && !video.ended) {
+                            if (!window.__swaraUserPaused && video.currentTime > 0.2) {
+                                // Unexpected pause triggered by WebView resize/visibility change — resume silently
+                                setTimeout(function() {
+                                    if (!window.__swaraUserPaused && !endedSent && video.paused) {
+                                        tryPlay(video);
+                                    }
+                                }, 180);
+                            }
                             SwaraBridge.onState(false, false);
                         }
                     });
@@ -380,6 +393,7 @@ class EmbeddedYouTubeController {
                     video.addEventListener('ended', function() {
                         if (!endedSent) {
                             endedSent = true;
+                            window.__swaraUserPaused = true;
                             video.pause();
                             SwaraBridge.onEnded();
                         }
@@ -397,6 +411,12 @@ class EmbeddedYouTubeController {
                     tryPlay(video);
                 }
 
+                // Prevent mobile YouTube visibility listeners from forcing a pause when hidden off-screen
+                try {
+                    Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
+                    Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
+                } catch (e) {}
+
                 window.swaraTryPlay = function() {
                     var v = document.querySelector('video');
                     if (v) {
@@ -405,14 +425,17 @@ class EmbeddedYouTubeController {
                     }
                 };
                 window.swaraPlay = function() {
+                    window.__swaraUserPaused = false;
                     var v = document.querySelector('video');
                     if (v) tryPlay(v);
                 };
                 window.swaraPause = function() {
+                    window.__swaraUserPaused = true;
                     var v = document.querySelector('video');
                     if (v) v.pause();
                 };
                 window.swaraStop = function() {
+                    window.__swaraUserPaused = true;
                     var v = document.querySelector('video');
                     if (v) {
                         try { v.pause(); v.currentTime = 0; } catch (e) {}
@@ -474,6 +497,8 @@ fun EmbeddedYouTubeWebViewHost(
         }
     }
 
+    // Keep a valid 320x180 viewport off-screen when collapsed instead of shrinking to 2dp,
+    // so Chromium/YouTube keeps its HTML5 video decoder surface alive and audio never pauses!
     val outerModifier = if (isExpanded) {
         modifier
             .fillMaxSize()
@@ -484,8 +509,11 @@ fun EmbeddedYouTubeWebViewHost(
             .padding(horizontal = 14.dp, vertical = 20.dp)
     } else {
         modifier
-            .size(2.dp)
-            .alpha(0.01f)
+            .size(width = 320.dp, height = 180.dp)
+            .graphicsLayer {
+                translationX = -10_000f
+                alpha = 0.01f
+            }
     }
 
     val cardModifier = if (isExpanded) {
@@ -589,7 +617,8 @@ fun EmbeddedYouTubeWebViewHost(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
-                        val useSoftwareLayer = !isExpanded || EmbeddedYouTubeController.isSoftwareEmulator()
+                        // Never flip HARDWARE <-> SOFTWARE layer on collapse/expand (flips kill HTML5 media playback)
+                        val useSoftwareLayer = EmbeddedYouTubeController.isSoftwareEmulator()
                         WebView(context).apply {
                             setLayerType(
                                 if (useSoftwareLayer) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
@@ -635,15 +664,8 @@ fun EmbeddedYouTubeWebViewHost(
                             controller.attach(this)
                         }
                     },
-                    update = { view ->
-                        val targetLayer = if (!isExpanded || EmbeddedYouTubeController.isSoftwareEmulator()) {
-                            View.LAYER_TYPE_SOFTWARE
-                        } else {
-                            View.LAYER_TYPE_HARDWARE
-                        }
-                        if (view.layerType != targetLayer) {
-                            view.setLayerType(targetLayer, null)
-                        }
+                    update = { _ ->
+                        // Keep WebView layer type constant across collapse/expand transitions so playback stays uninterrupted.
                     }
                 )
             }
